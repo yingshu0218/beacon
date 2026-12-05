@@ -1,0 +1,7 @@
+{
+  "id": "local_sample",
+  "max_concurrency_per_account": 1,
+  "max_tasks_per_hour": 60,
+  "min_interval_seconds": 0,
+  "notes": "本地样例执行环境。"
+}

@@ -1,0 +1,20 @@
+{
+  "id": "sample_echo",
+  "version": 1,
+  "domain": "sample",
+  "site_id": "local_sample",
+  "executor_kind": "sample",
+  "instructions": "原样返回输入对象，并将 text 的值作为日志证据。",
+  "input_schema": {
+    "type": "object",
+    "required": ["text"],
+    "properties": { "text": { "type": "string" } },
+    "additionalProperties": false
+  },
+  "output_schema": {
+    "type": "object",
+    "required": ["text"],
+    "properties": { "text": { "type": "string" } },
+    "additionalProperties": false
+  }
+}
