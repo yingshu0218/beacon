@@ -1,0 +1,12 @@
+{
+  "id": "douyin_leads",
+  "version": 1,
+  "name": "抖音获客",
+  "domain": "leads",
+  "site_id": "douyin",
+  "executor_kind": "dsh",
+  "draft": true,
+  "instructions": "在抖音识别并整理符合项目要求的有效线索。",
+  "input_schema": false,
+  "output_schema": false
+}

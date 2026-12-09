@@ -5,7 +5,7 @@
 - 时间：UTC，ISO 8601 字符串，如 `2026-12-05T08:00:00Z`。
 - 结构化字段：以 JSON 文本存储。
 - 每张表都有 `created_at`、`updated_at`。
-- `clients.id` 本身标识客户。sites、task_types、executors 为公共表。tasks、task_events、artifacts、accounts 必填 `client_id`，所有读写按客户过滤。
+- `clients.id` 本身标识客户。sites、task_types、executors 为公共表。projects、tasks、task_events、artifacts、accounts 必填 `client_id`，所有读写按客户过滤。
 - 业务实体（线索、候选人、内容）不在本服务内。
 
 ## 第一里程碑要实现的表
@@ -18,23 +18,43 @@
 | domains | json | 开通的业务域，如 `["leads"]` |
 | status | text | `active` / `disabled` |
 
-### task_types 任务类型
+### task_types 任务（模板）
 定义文件在 `/definitions/task-types/`，服务启动时载入本表。主键为 (id, version)。
+管理员预先定义模板。相同 ID 的不同版本属于同一模板，工作台在该模板下展示历史执行单。
+`draft: true` 的定义用于占位，可创建项目，不能创建或发起执行单。
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | id | text | 如 `xhs_fetch_messages` |
 | version | integer | 定义每改一次加 1 |
 | domain | text | 业务域 |
-| definition | json | 完整定义：输入、输出结构、执行说明、所需执行器、站点 |
+| definition | json | 业务目标、输入输出结构、指标单位、所需执行器和站点。`executor_configured: true` 表示由已登记的插件持有运行参数。新模板的具体操作由插件定义。旧版本的 `workflow`、默认输入和执行说明继续随原版本保存 |
 
-### tasks 任务
+### projects 项目
+一个任务模板可创建多个项目，每个项目对应一项具体工作，不随每次执行重建。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id / client_id | text | `prj_` 前缀，按客户授权 |
+| task_type_id | text | 单个模板 ID，创建后固定 |
+| name / objective | text | 项目名称和业务目标 |
+| account_id | text | 已登记账号，可在导入占位时留空，执行前须绑定 |
+| allow_parallel | boolean | 默认 true。关闭仅限制同项目同时执行的记录 |
+| source_key | text | 可空。导入来源的稳定 SHA-256 摘要。与客户和模板联合唯一 |
+项目请求回执 `project_requests` 按客户和幂等键唯一，引用项目并保存请求时间。重放旧请求返回同一项目的当前档案。
+
+### tasks 执行单
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | id | text | `task_` 前缀 |
 | client_id | text | 必填 |
 | task_type_id / task_type_version | text / integer | 创建时锁定版本 |
+| task_name | text | 用户录入的任务名称。旧单为空时显示任务类型名称 |
+| project_id / role_name | text | 项目和当次执行角色名称。历史无项目执行保留空值 |
+| resume_session_id | text | 可选。由同一项目、同一设备上已经结束的历史执行推导。仅首次领取续接 |
+| target_executor_id | text | 指定执行器 ID，创建后固定。旧单可为空 |
 | status | text | 见 02 文档 |
-| params | json | 本次执行的输入参数 |
+| dispatch_mode | text | `immediate` 唤起执行器 / `enqueue` 等待主动领取。旧任务和未指定此字段的 API 调用默认为 `enqueue` |
+| params | json | 本次执行的业务输入。支持设定目标的模板可保存 `goal`（目标数量 `target_count`、可选截止时间 `due_at`）；实际动作与站点登录配置由执行器提供 |
 | priority | integer | 默认 0，越大越先执行 |
 | executor_kind | text | 要求的执行器类型，如 `dsh` |
 | account_id | text | 要使用的账号，可为空 |
@@ -42,6 +62,8 @@
 | source | json | 创建来源：`{"entry": "...", "user": "..."}` |
 | attempt / max_attempts | integer | 已尝试次数 / 上限 |
 | scheduled_at | text | 最早可执行时间 |
+| planned_at | text | 原计划执行时间，可空。定时执行单可在创建时设定，也可以在首次下发前通过日程设定或更新。未定时的指派单首次发起时设为发起时间。重试和人工重新排队保留原值。已有记录留空。 |
+| orchestration | json | 可空。由 Beacon 在创建执行单时锁定的单任务编排快照，随锁定模板版本使用，格式为 `{schema_version: 1, steps: [{id, label, description, action}]}`。节点有序，ID 唯一，action 为执行器为该模板版本登记的本机动作。 |
 | executor_id | text | 当前持有者，可为空 |
 | claim_id | text | 当前领取事件的 ID，离开 running 时清空 |
 | lease_expires_at | text | 任务锁到期时间，可为空 |
@@ -50,6 +72,7 @@
 | error | json | `{"code": "...", "message": "..."}`，可为空 |
 | wait_reason | text | 进入待人工的原因，可为空 |
 | flow_run_id / flow_step | text | 预留，第一里程碑恒为空 |
+| workflow_runs | json | 按领取保存进展，以 `claim_id` 区分重试和人工重跑。记录执行器、领取时间、结束时间、当次状态和插件登记的 `session_id`，各步时间、状态、摘要和证据，以及有计量时的 `completed_count`。对于插件定义流程的版本，另存本次领取由插件声明的 `workflow` 快照 |
 
 ### task_events 任务日志
 每次状态变化写一条，只增不改。
@@ -61,6 +84,7 @@
 | actor_type | text | `system` / `worker` / `entry` / `human` |
 | actor_id | text | 执行器、入口或人的标识 |
 | claim_id | text | 离开 running 的事件记录对应的领取事件 ID，每次领取至多一条结束事件。其他事件为空 |
+| request_id | text | 原生插件的领取幂等键。仅领取事件可填，按客户及设备唯一 |
 | note | text | 可为空 |
 
 ### artifacts 证据
@@ -71,8 +95,10 @@
 | task_id / client_id | text | |
 | kind | text | `screenshot` / `log` / `file` |
 | path | text | 相对存储根目录的路径 |
+| claim_id / upload_key | text | 原生步骤截图记领取 ID 与上传幂等键，按客户、任务、领取及键唯一。原有证据可以为空 |
 
 ### executors 执行器
+在客户视图中，一台执行器对应一张 AI 员工卡。每条执行单的角色名称随运行展示。
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | id | text | `exe_` 前缀 |
@@ -81,6 +107,7 @@
 | status | text | `online` / `offline` |
 | last_heartbeat_at | text | |
 | token_hash | text | 访问令牌的哈希，不存明文 |
+| native_registration | json | 原生插件最近一次登记的版本、支持的任务类型版本和相应配置状态。任务能力可包含支持编排的本机动作 ID。旧设备可为空。 |
 
 ### sites 站点档案
 定义文件在 `/definitions/sites/`。

@@ -1,0 +1,12 @@
+{
+  "id": "xiaohongshu_leads",
+  "version": 1,
+  "name": "小红书获客",
+  "domain": "leads",
+  "site_id": "xiaohongshu",
+  "executor_kind": "dsh",
+  "draft": true,
+  "instructions": "在小红书识别并整理符合项目要求的有效线索。",
+  "input_schema": false,
+  "output_schema": false
+}

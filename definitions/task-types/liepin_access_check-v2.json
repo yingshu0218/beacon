@@ -1,0 +1,31 @@
+{
+  "id": "liepin_access_check",
+  "name": "猎聘职位管理核对",
+  "version": 2,
+  "domain": "recruiting",
+  "site_id": "liepin",
+  "executor_kind": "dsh",
+  "executor_configured": true,
+  "completion_unit": "次核对",
+  "instructions": "核对猎聘招聘工作台的登录状态与职位管理入口，回传截图和核对结果。登录失效或遇到安全验证时转人工。全程只读。",
+  "input_schema": { "type": "object", "additionalProperties": false, "properties": {} },
+  "workflow": [
+    { "id": "open_profile", "label": "准备执行环境", "description": "打开指定 Agent 的本机浏览器环境" },
+    { "id": "open_site", "label": "打开猎聘招聘端", "description": "进入招聘工作台" },
+    { "id": "check_access", "label": "核对登录与职位管理", "description": "验证工作台已登录且职位管理入口可见" },
+    { "id": "return_evidence", "label": "上传截图与结果", "description": "保存核对截图并回传结构化结果" }
+  ],
+  "output_schema": {
+    "type": "object",
+    "required": ["logged_in", "management_entry", "page_url", "screenshot_artifact_id", "completed_count", "completed_unit"],
+    "additionalProperties": false,
+    "properties": {
+      "logged_in": { "const": true },
+      "management_entry": { "type": "string", "minLength": 1 },
+      "page_url": { "type": "string", "pattern": "^https://(?:h|lpt)\\.liepin\\.com/" },
+      "screenshot_artifact_id": { "type": "string", "pattern": "^art_[0-7][0-9A-HJKMNP-TV-Z]{25}$" },
+      "completed_count": { "const": 1 },
+      "completed_unit": { "const": "次核对" }
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "id": "xiaohongshu_mutual_follow",
+  "version": 1,
+  "name": "小红书互关",
+  "domain": "social",
+  "site_id": "xiaohongshu",
+  "executor_kind": "dsh",
+  "draft": true,
+  "instructions": "完成项目约定的小红书互关目标。",
+  "input_schema": false,
+  "output_schema": false
+}

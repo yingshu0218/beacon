@@ -5,12 +5,15 @@ import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Config, WorkerIdentity } from '../config.ts';
 import { readDefinitions, Validators } from '../definitions.ts';
-import { conflict, forbidden, id, missing, type Account, type ArtifactKind, type Definition, type EventRow, type Executor, type Site, type TaskRow } from '../model.ts';
+import { canRunOrchestration, conflict, forbidden, id, missing, nativeTaskType, taskOrchestration, type Account, type ArtifactKind, type ArtifactRow, type ClaimMode,
+  type Definition, type EventRow, type Executor, type NativeAvailability, type NativeRegistration, type ProjectRow, type Site,
+  type Status, type TaskRow } from '../model.ts';
 import { initializeSchema } from './schema.ts';
 
 type Driver = { pragma: (setting: string) => unknown };
 type Catalog = Awaited<ReturnType<typeof readDefinitions>>;
 type TypeRow = { id: string; version: number; definition: string };
+export type ExecutionBoardRow = TaskRow & { project_name: string | null; actual_name: string | null; target_name: string | null };
 
 export class Store {
   readonly db: Knex;
@@ -58,6 +61,11 @@ export async function openStore(config: Config, now: Date) {
         const fields = { name: c.name, domains: JSON.stringify(c.domains), updated_at: now.toISOString() };
         await trx('clients').insert({ id: c.id, ...fields, status: 'active', created_at: fields.updated_at })
           .onConflict('id').merge(fields);
+        if (c.mcpBindings.length) {
+          await trx('executors').where({ status: 'online' })
+            .whereIn(['name', 'token_hash'], c.mcpBindings.map(binding => [binding.name, binding.hash]))
+            .update({ status: 'offline', updated_at: fields.updated_at });
+        }
       }
     });
     return store;
@@ -84,8 +92,9 @@ export class Repository {
 
   clientIds(): Promise<string[]> { return this.db('clients').pluck('id'); }
   async activeClient(clientId: string) {
-    const client = await this.db('clients').where({ id: clientId, status: 'active' }).first('id');
+    const client = await this.db('clients').where({ id: clientId, status: 'active' }).first<{ id: string; name: string }>('id', 'name');
     if (!client) throw forbidden();
+    return client;
   }
   async definition(type: string, version?: number): Promise<Definition> {
     const q = this.db<TypeRow>('task_types').where({ id: type });
@@ -94,8 +103,49 @@ export class Repository {
     if (!row) throw missing('任务类型');
     return JSON.parse(row.definition);
   }
+  async latestDefinitions(): Promise<Definition[]> {
+    const rows = await this.db<TypeRow>('task_types').orderBy('id').orderBy('version', 'desc');
+    return rows.filter((row, i) => row.id !== rows[i - 1]?.id).map(row => JSON.parse(row.definition));
+  }
   getSite(site: string) { return this.db<Site>('sites').where({ id: site }).first(); }
+  /** This workspace's Chinese template names; a missing row means "use the definition". */
+  async templateNames(client: string) {
+    const rows = await this.db('task_type_names').where({ client_id: client })
+      .select<{ task_type_id: string; display_name: string }[]>('task_type_id', 'display_name');
+    return new Map(rows.map(row => [row.task_type_id, row.display_name]));
+  }
+  saveTemplateName(client: string, type: string, name: string, at: string) {
+    return this.db('task_type_names').insert({ client_id: client, task_type_id: type, display_name: name, created_at: at, updated_at: at })
+      .onConflict(['client_id', 'task_type_id']).merge({ display_name: name, updated_at: at });
+  }
+  clearTemplateName(client: string, type: string) {
+    return this.db('task_type_names').where({ client_id: client, task_type_id: type }).delete();
+  }
   account(client: string, accountId: string) { return this.db<Account>('accounts').where({ client_id: client, id: accountId }).first(); }
+  accounts(client: string) { return this.db<Account>('accounts').where({ client_id: client }).orderBy('label').orderBy('id'); }
+  async project(client: string, projectId: string) {
+    const row = await this.db<ProjectRow>('projects').where({ client_id: client, id: projectId }).first();
+    if (!row) throw missing('项目');
+    return { ...row, allow_parallel: Boolean(row.allow_parallel) };
+  }
+  projectKey(client: string, key: string) {
+    return this.db('project_requests').where({ client_id: client, idempotency_key: key }).first<{ project_id: string }>('project_id');
+  }
+  saveProjectKey(client: string, key: string, project: string, at: string) {
+    return this.db('project_requests').insert({ client_id: client, idempotency_key: key, project_id: project, created_at: at, updated_at: at });
+  }
+  projectSource(client: string, type: string, source: string) {
+    return this.db<ProjectRow>('projects').where({ client_id: client, task_type_id: type, source_key: source }).first();
+  }
+  async projects(client: string, template?: string) {
+    const query = this.db<ProjectRow>('projects').where({ client_id: client });
+    if (template) query.where({ task_type_id: template });
+    return (await query.orderBy('updated_at', 'desc').orderBy('id')).map(row => ({ ...row, allow_parallel: Boolean(row.allow_parallel) }));
+  }
+  insertProject(row: ProjectRow) { return this.db<ProjectRow>('projects').insert(row); }
+  updateProject(client: string, id: string, fields: Partial<ProjectRow>) {
+    return this.db<ProjectRow>('projects').where({ client_id: client, id }).update(fields);
+  }
   async expireAccount(client: string, account: string, now: string) {
     await this.db('accounts').where({ client_id: client, id: account }).update({ status: 'login_expired', updated_at: now });
   }
@@ -120,12 +170,95 @@ export class Repository {
   touchExecutor(executorId: string, now: string) {
     return this.db('executors').where({ id: executorId }).update({ last_heartbeat_at: now, updated_at: now });
   }
+  async mcpExecutors(bindings: { name: string; hash: string }[]) {
+    const rows = await this.db('executors').whereIn(['name', 'token_hash'], bindings.map(b => [b.name, b.hash]))
+      .select<(Pick<Executor, 'id' | 'name' | 'kinds' | 'native_registration'> & { last_heartbeat_at: string })[]>(
+        'id', 'name', 'kinds', 'last_heartbeat_at', 'native_registration')
+      .orderBy('name');
+    return rows.map(({ native_registration, ...row }) => ({ ...row, kinds: JSON.parse(row.kinds) as string[],
+      ...(native_registration ? JSON.parse(native_registration) as NativeRegistration : {}) }));
+  }
+  saveNativeRegistration(executor: Executor, registration: NativeRegistration, at: string) {
+    const native_registration = JSON.stringify(registration);
+    if (executor.native_registration === native_registration) return;
+    return this.db<Executor & { updated_at: string }>('executors').where({ id: executor.id, token_hash: executor.token_hash })
+      .update({ native_registration, updated_at: at });
+  }
+  updateMcpPresence(who: WorkerIdentity, online: boolean, at: string) {
+    return this.db('executors').where({ name: who.name, token_hash: who.hash }).update({
+      status: online ? 'online' : 'offline', updated_at: at, ...(online ? { last_heartbeat_at: at } : {}),
+    });
+  }
   async task(client: string, taskId: string) {
     const row = await this.db<TaskRow>('tasks').where({ client_id: client, id: taskId }).first();
     if (!row) throw missing('任务');
     return row;
   }
   byKey(client: string, key: string) { return this.db<TaskRow>('tasks').where({ client_id: client, idempotency_key: key }).first(); }
+  async tasks(client: string, limit: number, before?: string, status?: Status, template?: string, project?: string) {
+    const query = this.db<TaskRow>('tasks').where({ client_id: client })
+      .orderBy('created_at', 'desc').orderBy('id', 'desc').limit(limit);
+    if (status) query.where({ status });
+    if (template) query.where({ task_type_id: template });
+    if (project) query.where({ project_id: project });
+    if (before) {
+      const cursor = await this.task(client, before);
+      query.andWhere(q => q.where('created_at', '<', cursor.created_at)
+        .orWhere(r => r.where('created_at', cursor.created_at).where('id', '<', cursor.id)));
+    }
+    return query;
+  }
+  async completedTasks(client: string, template?: string, project?: string) {
+    const query = this.db('tasks').where({ client_id: client, status: 'succeeded' });
+    if (template) query.where({ task_type_id: template });
+    if (project) query.where({ project_id: project });
+    const row = await query.count('* as total').first();
+    return Number(row!.total);
+  }
+  async activeTemplateExecutors(client: string, template?: string, project?: string) {
+    const query = this.db('tasks').join('executors', 'tasks.executor_id', 'executors.id')
+      .where({ 'tasks.client_id': client, 'tasks.status': 'running' });
+    if (template) query.where('tasks.task_type_id', template);
+    if (project) query.where('tasks.project_id', project);
+    const rows = await query
+      .select('executors.id', 'executors.name').count('* as running_tasks')
+      .groupBy('executors.id', 'executors.name').orderBy('executors.name').orderBy('executors.id');
+    return rows.map(({ id, name, running_tasks }) => ({ id, name, running_tasks: Number(running_tasks) }));
+  }
+  activeExecutions(client: string, now: string, executors: string[]) {
+    return this.db<TaskRow>('tasks').where({ client_id: client, status: 'running' }).whereIn('executor_id', executors)
+      .where('lease_expires_at', '>', now).orderBy('started_at').orderBy('id');
+  }
+  private executionRows(client: string) {
+    return this.db('tasks').where('tasks.client_id', client)
+      .leftJoin('projects as p', function () {
+        this.on('tasks.project_id', '=', 'p.id').andOn('tasks.client_id', '=', 'p.client_id');
+      }).leftJoin('executors as actual', 'tasks.executor_id', 'actual.id')
+      .leftJoin('executors as target', 'tasks.target_executor_id', 'target.id')
+      .select<ExecutionBoardRow[]>(
+        'tasks.*', 'p.name as project_name', 'actual.name as actual_name', 'target.name as target_name');
+  }
+  executionBoard(client: string, now: string, from: string, until: string, includeDrafts: boolean) {
+    const query = this.executionRows(client);
+    return Promise.all([
+      query.clone().where('tasks.status', 'running').where('tasks.lease_expires_at', '>', now).orderBy('tasks.started_at').orderBy('tasks.id'),
+      query.clone().where('tasks.planned_at', '>=', from).where('tasks.planned_at', '<', until).orderBy('tasks.planned_at').orderBy('tasks.id'),
+      includeDrafts ? query.clone().where({ 'tasks.status': 'pending', 'tasks.dispatch_mode': 'enqueue' })
+        .whereNotNull('tasks.target_executor_id').orderBy('tasks.created_at', 'desc').orderBy('tasks.id', 'desc') : [],
+    ]);
+  }
+  async assignedExecutionRows(client: string, executor: string, limit: number, before?: string, taskId?: string) {
+    const query = this.executionRows(client).where('tasks.target_executor_id', executor)
+      .orderBy('tasks.created_at', 'desc').orderBy('tasks.id', 'desc').limit(limit);
+    if (taskId) return query.where('tasks.id', taskId);
+    if (before) {
+      const cursor = await this.task(client, before);
+      if (cursor.target_executor_id !== executor) throw missing('任务');
+      query.andWhere(q => q.where('tasks.created_at', '<', cursor.created_at)
+        .orWhere(r => r.where('tasks.created_at', cursor.created_at).where('tasks.id', '<', cursor.id)));
+    }
+    return query;
+  }
   insertTask(row: TaskRow) { return this.db<TaskRow>('tasks').insert(row); }
   async updateTask(task: TaskRow, patch: Partial<TaskRow>) {
     const count = await this.db<TaskRow>('tasks').where({ client_id: task.client_id, id: task.id, status: task.status, claim_id: task.claim_id }).update(patch);
@@ -135,28 +268,73 @@ export class Repository {
   receipt(client: string, task: string, claim: string) {
     return this.db<EventRow>('task_events').where({ client_id: client, task_id: task, claim_id: claim }).first();
   }
+  claimRequest(client: string, executor: string, request: string) {
+    return this.db<EventRow>('task_events').where({ client_id: client, actor_id: executor, request_id: request, to_status: 'running' }).first();
+  }
   events(client: string, task: string) {
     return this.db<EventRow>('task_events').where({ client_id: client, task_id: task }).orderBy('created_at').orderBy('id');
   }
   artifacts(client: string, task: string) {
-    return this.db('artifacts').where({ client_id: client, task_id: task }).orderBy('created_at').orderBy('id');
+    return this.db<ArtifactRow>('artifacts').where({ client_id: client, task_id: task }).orderBy('created_at').orderBy('id');
   }
-  addArtifact(client: string, task: string, key: string, kind: ArtifactKind, path: string, now: string) {
-    return this.db('artifacts').insert({ client_id: client, task_id: task, id: key, kind, path, created_at: now, updated_at: now });
+  artifact(client: string, task: string, key: string) {
+    return this.db<ArtifactRow>('artifacts').where({ client_id: client, task_id: task, id: key }).first();
+  }
+  uploadedArtifact(client: string, task: string, claim: string, upload: string) {
+    return this.db<ArtifactRow>('artifacts').where({ client_id: client, task_id: task, claim_id: claim, upload_key: upload }).first();
+  }
+  addArtifact(client: string, task: string, key: string, kind: ArtifactKind, path: string, now: string,
+    native?: { claim_id: string; upload_key: string }) {
+    return this.db<ArtifactRow>('artifacts').insert({ client_id: client, task_id: task, id: key, kind, path,
+      created_at: now, updated_at: now, ...native });
   }
   due(client: string, now: string, cutoff: string) {
     return this.db<TaskRow>('tasks').where({ client_id: client, status: 'running' }).andWhere(q =>
       q.where('lease_expires_at', '<=', now).orWhere('started_at', '<=', cutoff)).pluck('id');
   }
-  async nextTask(client: string, executor: Executor, now: Date) {
+  async nextTask(client: string, executor: Executor, now: Date, mode?: ClaimMode, registration?: NativeRegistration,
+    availability?: NativeAvailability) {
+    const concurrent = mode && registration?.protocol_version === 1;
+    const active = await this.db<TaskRow>('tasks').where({ client_id: client, executor_id: executor.id, status: 'running' })
+      .select('project_id');
+    const capacity = concurrent ? registration.max_concurrency : 1;
+    if (capacity != null && active.length >= capacity) return undefined;
+    if (concurrent && active.some(row => row.project_id === null)) return undefined;
     const eligibleAccounts = this.db('accounts').select('id').where({ client_id: client, executor_id: executor.id, status: 'active' });
     const query = this.db<TaskRow>('tasks').where({ client_id: client, status: 'pending' }).where('scheduled_at', '<=', now.toISOString())
       .whereIn('executor_kind', JSON.parse(executor.kinds) as string[]).andWhere(q => q.whereNull('account_id').orWhereIn('account_id', eligibleAccounts))
       .orderBy('priority', 'desc').orderBy('scheduled_at').orderBy('id');
+    const ready = (registration?.supported_task_types ?? []).filter(type => type.ready).map(type => [type.id, type.version]);
+    if (mode) {
+      query.andWhere(q => q.where(legacy => legacy.whereNull('target_executor_id').where({ task_type_id: nativeTaskType }))
+        .orWhere(target => target.where('target_executor_id', executor.id).whereIn(['task_type_id', 'task_type_version'], ready)));
+    } else {
+      query.whereNull('target_executor_id').whereNot('task_type_id', nativeTaskType);
+    }
+    if (mode === 'automatic') query.where({ dispatch_mode: 'immediate' });
+    if (mode === 'manual') {
+      query.andWhere(q => q.where({ dispatch_mode: 'immediate' })
+        .orWhere(draft => draft.whereNull('planned_at').whereNull('orchestration')));
+    }
+    if (concurrent) {
+      const accounts = (availability?.available_account_ids ?? registration.account_ids ?? [])
+        .filter(account => registration.account_ids?.includes(account));
+      const unbound = !active.length && (availability?.allow_unbound ?? true);
+      query.andWhere(q => {
+        q.whereNotNull('project_id').whereIn('account_id', accounts);
+        if (unbound) q.orWhereNull('project_id');
+      });
+    } else {
+      query.whereNull('project_id');
+    }
     const limited = new Set<string>();
     for (let offset = 0; ; offset += 64) {
       const rows = await query.clone().limit(64).offset(offset);
       for (const row of rows) {
+        const plan = taskOrchestration(row.orchestration);
+        if (plan && !canRunOrchestration(row.task_type_id, row.task_type_version, plan, registration)) continue;
+        if (row.project_id && active.some(task => task.project_id === row.project_id)
+            && !(await this.project(client, row.project_id)).allow_parallel) continue;
         if (!row.account_id) return row;
         if (limited.has(row.account_id)) continue;
         if (await this.withinLimits(client, row.account_id, now)) return row;

@@ -1,0 +1,44 @@
+{
+  "id": "liepin_job_post",
+  "name": "诚猎通岗位上架",
+  "version": 1,
+  "domain": "recruiting",
+  "site_id": "liepin",
+  "executor_kind": "dsh",
+  "executor_configured": true,
+  "completion_unit": "个岗位",
+  "goal": { "default_count": 1, "fixed": true },
+  "instructions": "在已授权的诚猎通批次中发布一个岗位。以平台明确回执为准，成功提交一个岗位计 1 个岗位；遇到安全验证、账号异常或提交结果不明确时转人工，待平台恢复后从已核对的位置继续。",
+  "workflow": [
+    { "id": "prepare_batch", "label": "核对批次与岗位", "description": "读取本机批次配置，确认下一个未提交的岗位" },
+    { "id": "publish_job", "label": "填写并提交岗位", "description": "打开猎聘通发布页，按队列字段填写并提交" },
+    { "id": "confirm_receipt", "label": "等待平台回执", "description": "核对平台返回的提交成功回执" },
+    { "id": "return_evidence", "label": "留存回执证据", "description": "保存本次提交的回执截图并记录完成量" }
+  ],
+  "input_schema": {
+    "type": "object",
+    "required": ["goal"],
+    "additionalProperties": false,
+    "properties": {
+      "goal": {
+        "type": "object",
+        "required": ["target_count"],
+        "additionalProperties": false,
+        "properties": { "target_count": { "const": 1 }, "due_at": { "type": "string" } }
+      }
+    }
+  },
+  "output_schema": {
+    "type": "object",
+    "required": ["posted", "position", "job_id", "completed_count", "completed_unit"],
+    "additionalProperties": false,
+    "properties": {
+      "posted": { "const": true },
+      "position": { "type": "integer", "minimum": 1 },
+      "job_id": { "type": "string", "minLength": 1 },
+      "screenshot_artifact_id": { "type": "string", "pattern": "^art_[0-7][0-9A-HJKMNP-TV-Z]{25}$" },
+      "completed_count": { "const": 1 },
+      "completed_unit": { "const": "个岗位" }
+    }
+  }
+}

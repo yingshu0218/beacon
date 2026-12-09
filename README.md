@@ -39,3 +39,99 @@ npm run demo
 入口使用客户管理令牌向 `POST /api/v1/tasks` 提交任务，再以返回的 `task_id` 调用 `GET /api/v1/tasks/{task_id}` 读取任务、事件与证据。样例任务的类型是 `sample_echo`，执行器能力是 `sample`。
 
 服务启动时从 `definitions/task-types/` 和 `definitions/sites/` 载入 JSON 定义。修改任务定义时递增版本，已创建的任务始终使用创建时锁定的版本。请求和响应示例见[执行器与入口接口](docs/spec/03-executor-api.md)。
+
+## Mac DSH 原生插件
+
+使用 DeepSeek Harness 桌面版 `0.2.2-rc.5`。在项目根目录执行以下命令构建并安装插件。
+
+```sh
+npm run dsh:build
+'/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh' \
+  plugin --profile desktop add "$PWD/worker-dsh/dist/beacon-dsh-plugin-1.4.1.tgz"
+```
+
+安装包自带 DSH Bundle。在 `~/.dsh/profiles/desktop/cordis.patch.yml` 现有列表末尾添加配置，覆盖 Bundle 插入的插件条目。
+
+```yaml
+- id: beacon-native
+  name: '@beacon/dsh-plugin'
+  config:
+    endpoint: 'https://test.fpigeon.fun/api/v1/mcp'
+    credentialRef: 'BEACON_DSH_TOKEN'
+```
+
+启动 DSH 时通过环境提供 `BEACON_DSH_TOKEN`。令牌在服务端 `BEACON_CLIENTS.workers` 上绑定当前客户与设备并设置 `mcp_kind: "dsh"`。插件沿用该 DSH Profile 的默认业务模型。任务会话使用插件在该会话作用域注册的任务入口工具。
+
+`egoProfileId` 在 DSH 插件本机配置中指定招聘浏览器 Profile。`liepinEntryUrl` 可设置猎聘入口，缺省使用 `https://h.liepin.com/job/showlistpage`。`egoCommand` 可覆盖 Ego Browser 命令的绝对路径。插件连接后登记支持的任务版本和本地配置状态，直接使用已有的 Ego 登录态。
+
+### 任务模块与路由
+
+插件的任务实现通过 `worker-dsh/native/registry.ts` 的注册表登记，以 Beacon 的 `(id, version)` 为键。每个模块声明支持的版本、本机配置是否就绪（`ready`）、任务会话入口和执行入口。接入新任务时，在中台发布对应版本的任务定义，在 `worker-dsh/native/index.ts` 登记本机实现。注册表从模块生成能力清单并负责领取路由，执行器复用心跳、租约和结果回写。
+
+### 诚猎通岗位上架模块
+
+`liepin_job_post@1` 把已授权的单岗发布脚本接入同一条领取、阶段、证据和回写链路。中台只定义「发布一个岗位」的业务目标、结果字段和四个阶段（`prepare_batch` → `publish_job` → `confirm_receipt` → `return_evidence`）；本机负责批次、脚本和登录态：
+
+```yaml
+- id: beacon-native
+  name: '@beacon/dsh-plugin'
+  config:
+    # ...现有配置...
+    posting:
+      workspace: '/Users/<user>/.../猎聘操作'   # 必填，绝对路径，含 runner/ 与 data/
+      # queueFile: 'data/tasks/publish-queue.json'        # 默认在 workspace 下
+      # batchFile: '.dsh/beacon-posting/b2.json'          # 默认在 workspace 下
+      submit: false                                      # 只有 true 才上报就绪并真正提交
+```
+
+批次文件沿用脚本自己的口径，插件不另建一套编号：
+
+```json
+{ "journal": "/abs/path/batch-events.jsonl", "runKey": "<uuid>", "total": 6,
+  "positions": { "5": 4, "6": 5 }, "completedBefore": 4 }
+```
+
+`positions` 是「Beacon 岗位序号 → 队列下标」，`journal` 里已有 `posted`/`next`/`finished` 的岗位会被跳过；序号不大于 `completedBefore` 的岗位算本批之前已确认，既不参与选岗也不会重发。写错路径或 `runKey` 在插件加载时直接报错。
+
+执行时插件将单岗位参数原子写入 `data/tasks/publish.json`，调用本机 `runner/publish-job.js`，并用脚本日志推进提交及核验阶段。脚本新写入的 `data/runs/publish-last.json` 返回 `ok: true` 时，插件回传 1 个岗位，取得截图时同时上传证据。明确风控和结果待确认时转人工。已纳入批次完成数或已有确认事件的岗位会跳过。
+
+`submit: false` 时该版本不上报就绪，中台无法把上架单派到本机；这是默认值，改配置为 `true` 后才真正提交。真实发布前请确认批次、队列和账号与操作 SOP 一致。
+
+本机可用 `taskTypes` 白名单收窄上报和执行的版本，便于暂时停用某个版本而不用重新打包：
+
+```yaml
+- id: beacon-native
+  name: '@beacon/dsh-plugin'
+  config:
+    endpoint: 'https://test.fpigeon.fun/api/v1/mcp'
+    credentialRef: 'BEACON_DSH_TOKEN'
+    taskTypes: ['liepin_access_check@2', 'liepin_access_check@3']
+```
+
+省略 `taskTypes` 时注册表声明的全部版本都会上报。白名单只接受已注册的 `id@version`，写错会在插件加载时直接报错。白名单之外的版本即使仍被中台派到本机也不会执行。
+
+DSH 左侧「Beacon」面板显示设备状态、已注册任务版本和就绪状态、当前执行与最近完成。展开任务可以查看最近一次领取的中台指令和步骤、会话入口以及本机 Profile 绑定。中台可立即派单或按日程下发，DSH 普通对话仍支持「领取 Beacon 下一单」。
+
+展开任务详情时插件探测本机 Ego，在下拉中列出可用的 Profile。探测结果缓存 10 秒，探测失败时可重新探测。绑定文件默认 `~/.dsh/beacon/task-profiles.json`，可用 `taskProfilesFile` 指定绝对路径。已绑定但当前探测不到的 Profile 会保留标记。
+
+生效顺序为任务绑定 → 账号绑定（`accountProfiles`）→ 默认 Profile（`egoProfileId`）。绑定的 Profile 不在本机时任务转人工，不会退回默认 Profile 顶替。下拉选「不绑定」即清除本机绑定。
+
+任务会话收到的指令取自中台锁定的任务定义，也就是 `definitions/task-types` 里的 `instructions`；插件只在后面补一句「调用哪个入口工具」，本地不保存指令文本。改措辞请改定义并发布新版本。
+
+工作台从「任务」进入「猎聘职位管理核对」后创建项目并关联该客户的已登记账号。项目页可创建执行单并填写本次角色。创建后在列表点「发起执行」，也可在指定 DSH 的普通对话输入「领取 Beacon 下一单」。「AI 员工」按设备展开查看并行执行和当前步骤。
+
+在「任务执行看板 → 编排今日任务」为已指定设备的执行单填写时间，批量下发今日计划。DSH 到点通过现有 MCP 队列领取。插件按具体任务发起及读取中台状态的协议见 [DSH 接入文档](docs/dsh-posting-plugin-integration.md#接收日程和同步执行单)。
+
+给每台设备配置独立的 `BEACON_CLIENTS.workers` 绑定与机器令牌。项目账号的 ID 由环境中的 `accounts` 登记，在对应设备的插件配置中用 `accountProfiles` 将该 ID 映射为 `{ egoProfileId, liepinEntryUrl? }`。默认 Profile 继续用于已有的独立执行单。`maxConcurrency` 可配置设备并发数，省略或设为 `null` 时不设固定条数。
+
+用户批准观察一条普通 DSH 会话后，在本机插件配置中设置 `observeSession: { sessionId, title }`。员工卡显示该会话的运行状态和待办摘要。
+
+对单独获准的诚猎通上架批次，可在 `observeSession` 增加本机 `actionTrace: { directory, filenamePrefix, from, until? }`。`directory` 是该次日志目录的绝对路径，`filenamePrefix` 限定批次，`from` 和可选的 `until` 使用带毫秒的 UTC 时间。截止后的旧日志从「查看动作流」展开「逐动作明细」。实时浏览器日志只汇总上架阶段。
+
+在已批准的上架会话配置 `observeSession.postingProgress: true` 后，执行流程可调用本机工具 `beacon_posting_progress`。开始与中台确认资料和流程时报 `preparing`，开始操作浏览器时报 `publishing`，确认当前岗位提交时报 `posted`，再按实际情况报 `next` 或 `finished`。工具按同一批次的 UUID 和岗位序号校验进展。工作台只接收阶段、岗位数量和去向。
+
+接入真实脚本时，将 [诚猎通上架 Skill](.agents/skills/beacon-cht-posting/SKILL.md) 放入已批准工作空间的 `.agents/skills`。使用 `scripts/beacon-posting-events.mjs` 写入本机事件文件，并在同一观察会话设置 `postingJournal: { file, runKey, completedBefore }`。脚本的 `confirming` 在提交后的核验开始时切换画布，风控则显示红卡和等待时长。`file` 为绝对路径，`completedBefore` 只填本批开始记录前有成功回执的岗位数。
+
+入口 Agent 配置 Streamable HTTP MCP，地址为 `https://test.fpigeon.fun/api/v1/entry/mcp`，使用环境变量提供当前客户的管理 Bearer 凭据，加载 [Beacon 项目导入 Skill](.agents/skills/beacon-project-import/SKILL.md) 和 [Beacon 执行 Skill](.agents/skills/beacon-execution/SKILL.md)。模板由管理员在 `definitions/task-types` 维护。
+
+`npm run workbench:build` 将工作台编译到 `workbench/dist/`。部署时保持工作台和 `/api/v1` 同源，并让代理为 `/api/v1/mcp` 透传流式响应。

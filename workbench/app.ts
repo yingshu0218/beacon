@@ -1,0 +1,344 @@
+import { ApiFailure, endSession, loadExecutors, readSession, type Device, type WebSession } from './api.ts';
+import { taskViews } from './tasks.ts';
+import { legacyPostingNodes, locateFlowStep, observationActionNodes, postingNodes, refreshActionClocks, renderActionDetails, renderActionFlow, tracedActionNodes } from './action-flow.ts';
+
+const titles: Record<string, string> = { overview: '总览', waiting: '待处理', tasks: '任务', 'execution-board': '任务执行看板', clients: '客户',
+  employees: 'AI 员工', executors: '执行器', accounts: '账号', defs: '定义', client: '客户视图', screen: '大屏' };
+const main = document.querySelector<HTMLElement>('#main')!;
+const connection = document.querySelector<HTMLElement>('#connection')!;
+const logout = document.querySelector<HTMLButtonElement>('#logout')!;
+const app = document.querySelector<HTMLElement>('#app')!;
+const secure = window.isSecureContext;
+const workspaceSelect = document.querySelector<HTMLSelectElement>('#workspace')!;
+const workspaceName = document.querySelector<HTMLElement>('#workspace-name')!;
+const brand = document.querySelector('.brand-mark')!.innerHTML;
+const authChanges = typeof BroadcastChannel === 'function' ? new BroadcastChannel('beacon-workbench-login') : undefined;
+let session: WebSession | undefined;
+let clientId = '';
+let checking = true;
+let loginName = '';
+let devices: Device[] | undefined;
+let error = '';
+let generation = 0;
+let reading: number | undefined;
+let filter: 'all' | Device['status'] = 'all';
+let expandedEmployees = new Set<string>();
+let lastObservationView: string | undefined;
+const tasks = taskViews(main, () => { clearSession(); error = '登录已过期，请重新登录。'; render(); });
+
+function escapeText(value: string) {
+  return value.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
+}
+function route() {
+  const page = location.hash.slice(1);
+  if (page === 'execution-board/plan') return 'execution-board';
+  if (/^employees\/exe_[0-9A-HJKMNP-TV-Z]{26}(?:\/(?:[0-9a-f]{24}|job-[1-9][0-9]{0,15}))?$/.test(page)) return 'employees';
+  if (/^tasks\/(?:new|task_[0-9A-HJKMNP-TV-Z]{26}|template\/[a-zA-Z0-9_-]+(?:\/(?:new(?:\/plan)?|project))?)$/.test(page)
+    || /^projects\/prj_[0-9A-HJKMNP-TV-Z]{26}(?:\/(?:edit|new(?:\/task_[0-9A-HJKMNP-TV-Z]{26}\/evt_[0-9A-HJKMNP-TV-Z]{26})?))?$/.test(page)) return 'tasks';
+  return Object.hasOwn(titles, page) ? page : 'overview';
+}
+function time(iso: string) {
+  return new Date(iso).toLocaleString('zh-CN', { hour12: false });
+}
+function empty(title: string, hint: string) {
+  return '<div class="empty"><div class="t">' + escapeText(title) + '</div><div class="h">' + escapeText(hint) + '</div></div>';
+}
+function heading(title: string, hint: string) {
+  return '<div class="ov-hello"><div><h1>' + escapeText(title) + '</h1><div class="sub">' + escapeText(hint) + '</div></div></div>';
+}
+function authPage() {
+  const wordmark = '<div class="login-wordmark">' + brand + '<span>Beacon 任务中心</span></div>';
+  if (!secure || checking) return '<section class="login-wrap"><div class="login-card">' + wordmark
+    + '<p role="status">' + (secure ? '正在读取登录状态…' : '请使用 HTTPS 地址访问工作台。') + '</p></div></section>';
+  return '<section class="login-wrap"><form class="login-card" id="login" method="post">' + wordmark + '<h1 class="login-title">管理员登录</h1>'
+    + '<div class="field"><label for="username">账号</label><input id="username" name="username" class="input" autocomplete="username" '
+    + 'autocapitalize="none" spellcheck="false" maxlength="128" value="' + escapeText(loginName) + '" required></div>'
+    + '<div class="field"><label for="password">密码</label><input id="password" name="password" class="input" type="password" autocomplete="current-password" maxlength="1024" required></div>'
+    + '<div class="notice" role="alert">' + escapeText(error) + '</div><button class="btn primary" type="submit">登录</button></form></section>';
+}
+const observedRunStates = { running: '执行中', completed: '已完成', failed: '失败', stopped: '已中断' } as const;
+function deviceCard(device: Device) {
+  const online = device.status === 'online';
+  const runs = device.active_executions ?? [];
+  const observed = device.presence?.observed_session;
+  const liveRun = observed?.status === 'running' ? observed.action_runs?.findLast(run => run.status === 'running') : undefined;
+  const active = observed?.posting ? postingNodes(observed.posting, observed.status === 'running').find(node => node.current)?.label
+    : liveRun ? legacyPostingNodes(liveRun, true).find(node => node.current)?.label
+    : observed?.historical_steps ? undefined : observed?.steps.find(step => step.status === 'in_progress')?.summary;
+  const observation = observed ? '<section class="employee-observation" aria-label="DSH 观察">'
+    + '<h3><a href="#employees/' + encodeURIComponent(device.id) + '">' + escapeText(observed.title) + '</a></h3>'
+    + '<span>' + (observed.status === 'running' ? 'DSH 观察 · 执行中' : 'DSH 观察 · 当前空闲') + '</span>'
+    + (active && observed.status === 'running' ? '<p>当前节点 · ' + escapeText(active) + '</p>' : '')
+    + '<p><a href="#employees/' + encodeURIComponent(device.id) + '">查看动作流</a></p></section>' : '';
+  const browser = device.presence ? { ready: '浏览器就绪', offline: '浏览器离线', unconfigured: '浏览器待配置' }[device.presence.browser] : '浏览器状态未知';
+  const running = runs.map(run => `<li><a href="#tasks/${encodeURIComponent(run.id)}">
+      <strong>${escapeText(run.role_name ?? run.task_name)}${run.role_name ? ' · ' + escapeText(run.template_name) : ''}</strong></a>
+      ${run.project_name ? `<span>${escapeText(run.project_name)}</span>` : ''}
+      <span>${escapeText(run.step ?? '等待插件上报步骤')}${run.completed_count !== undefined && run.completion_unit
+        ? ' · ' + run.completed_count + ' ' + escapeText(run.completion_unit) : ''}</span></li>`).join('');
+  return '<details class="ec employee-card" data-employee="' + escapeText(device.id) + '" ' + (expandedEmployees.has(device.id) ? 'open' : '')
+    + ' data-s="' + (online ? 'idle' : 'offline') + '"><summary><div class="ec-top">'
+    + '<span class="ec-av">' + escapeText(device.name.charAt(0).toUpperCase()) + '</span><span class="ec-id">'
+    + '<span class="ec-nm">' + escapeText(device.name) + '</span><span class="ec-role">' + escapeText(device.kinds.join(' · ').toUpperCase()) + '</span></span>'
+    + '<span class="ec-st" data-s="' + device.status + '"><i></i>' + (online ? '在线' : '离线') + '</span></div>'
+    + '<p class="employee-summary">' + runs.length + ' 条 Beacon 执行中' + (observed ? ' · 1 条 DSH 观察' : '') + '</p></summary>'
+    + '<div class="ec-meta"><span>' + browser + '</span><span>普通会话运行中 ' + (device.presence?.ordinary_running ?? '—') + '</span></div>'
+    + (running ? '<ul class="employee-runs">' + running + '</ul>' : '<p class="employee-summary">当前没有正在执行的 Beacon 单。</p>')
+    + observation
+    + '<div class="ec-meta"><span>最近确认</span><time datetime="' + escapeText(device.last_heartbeat_at) + '">' + escapeText(time(device.last_heartbeat_at)) + '</time></div></details>';
+}
+function overview(rows: Device[]) {
+  const online = rows.filter(row => row.status === 'online').length;
+  const counts = [['已接入', rows.length], ['在线', online], ['离线', rows.length - online]] as const;
+  const metrics = counts.map(([label, count]) => '<a href="#executors" class="ov-kpi"><div class="hd">' + label
+    + '</div><div class="bd"><div class="v">' + count + '<small>台</small></div></div></a>').join('');
+  const latest = rows.map(row => row.last_heartbeat_at).sort().at(-1);
+  return '<section class="page">' + heading('总览', new Date().toLocaleDateString('zh-CN', { dateStyle: 'full' }) + ' · 当前客户')
+    + '<div class="ov-health"><span class="orb" aria-hidden="true">✓</span><div><div class="tt">工作台已连接</div><div class="ds">'
+    + (latest ? '最近一次设备确认于 ' + escapeText(time(latest)) : '等待第一台执行器建立 MCP 连接。')
+    + '</div></div></div><div class="ov-kpis fleet-metrics">' + metrics + '</div>'
+    + '<div class="section-title"><h2>AI 员工</h2><a href="#employees">查看全部</a></div>' + roster(rows, false) + '</section>';
+}
+function executorTable(rows: Device[]) {
+  const capabilities = (row: Device) => row.supported_task_types?.map(s =>
+    escapeText(s.id + ' v' + s.version) + (s.ready ? ' · 就绪' : ' · 待配置')).join('<br>') || '—';
+  const body = rows.map(row => '<tr><td>' + escapeText(row.name) + '</td><td><span class="badge-soft">' + escapeText(row.kinds.join(' · '))
+    + '</span></td><td><span class="ec-st" data-s="' + row.status + '"><i></i>' + (row.status === 'online' ? '在线' : '离线')
+    + '</span></td><td>' + escapeText(row.plugin_version ?? '—') + '</td><td>' + capabilities(row) + '</td><td>'
+    + (row.protocol_version ? row.max_concurrency ?? '不设限' : '1') + '</td><td class="mono">'
+    + escapeText(time(row.last_heartbeat_at)) + '</td><td class="mono">' + escapeText(row.id) + '</td></tr>').join('');
+  return '<section class="page">' + heading('执行器', '设备完成 MCP 握手后自动登记。')
+    + '<div class="panel executor-panel"><table class="tbl"><thead><tr><th>机器名</th><th>执行器类型</th><th>状态</th><th>插件版本</th>'
+    + '<th>任务能力</th><th>并发上限</th><th>最近确认</th><th>执行器 ID</th></tr></thead>'
+    + '<tbody>' + body + '</tbody></table>' + (rows.length ? '' : empty('尚无已接入设备', '在本机 DSH 中启用 Beacon MCP 服务后，设备会显示在这里。')) + '</div></section>';
+}
+function roster(rows: Device[], canFilter: boolean) {
+  const online = rows.filter(row => row.status === 'online').length;
+  const counts = { all: rows.length, online, offline: rows.length - online };
+  const labels = { all: '全部', online: '在线', offline: '离线' };
+  const filters = canFilter ? '<div class="emp-bar"><div class="emp-seg">'
+    + (Object.keys(labels) as Array<keyof typeof labels>).map(key => '<button data-filter="' + key + '" data-on="' + (key === filter)
+      + '">' + labels[key] + '<span class="c">' + counts[key] + '</span></button>').join('') + '</div></div>' : '';
+  const shown = canFilter && filter !== 'all' ? rows.filter(row => row.status === filter) : rows;
+  const content = shown.length ? shown.map(deviceCard).join('') : '<div class="panel roster-empty">' + (rows.length
+    ? empty('这个状态下没有设备', '可以切换筛选条件查看其他设备。')
+    : empty('等待第一台执行器接入', '在本机 DSH 启用 Beacon MCP 连接后，这里会自动出现设备名称和在线状态。')) + '</div>';
+  return filters + '<div class="emp-grid">' + content + '</div>';
+}
+function fleet(page: string, rows: Device[]) {
+  const online = rows.filter(row => row.status === 'online').length;
+  const subtitle = page === 'employees' ? '当前客户 · 每台执行器一名员工' : '当前客户 · MCP 直连';
+  const metric = (label: string, n: number) => '<div class="n"><div class="v">' + n + '</div><div class="k">' + label + '</div></div>';
+  const summary = '<div class="emp-hero"><div><h1>' + titles[page] + '</h1><div class="sub">' + subtitle + '</div></div>'
+    + '<div class="emp-hero-nums">' + metric('已接入', rows.length) + '<div class="div"></div>' + metric('在线', online)
+    + '<div class="div"></div>' + metric('离线', rows.length - online) + '</div></div>';
+  return '<section class="emp-page">' + summary + roster(rows, true) + '</section>';
+}
+function observedDetail(device: Device | undefined, requested?: string) {
+  const observation = device?.presence?.observed_session;
+  const label = observation?.title ?? 'DSH 动作流';
+  const status = observation?.status === 'running' ? '执行中' : observation ? '当前空闲' : '等待同步';
+  const runs = observation?.action_runs ?? [];
+  const selected = runs.find(run => run.run_id === requested);
+  const history = observation?.posting_history ?? [];
+  const historicalJob = history.find(job => `job-${job.job?.position}` === requested);
+  const live = observation?.status === 'running' ? runs.findLast(run => run.status === 'running') : undefined;
+  const posting = selected ? undefined : historicalJob ?? observation?.posting;
+  const run = selected ?? (posting ? undefined : live ?? runs.at(-1));
+  const nodes = posting ? postingNodes(posting, !historicalJob && observation?.status === 'running')
+    : run ? legacyPostingNodes(run, run === live) : observation ? observationActionNodes(observation.steps,
+    observation.status === 'running' && !observation.historical_steps) : [];
+  const runLabel = run ? observedRunStates[run.status] : '';
+  const runPicker = runs.length || history.length ? `<div class="observation-runs"><label class="task-filter">上架记录
+    <select class="input" data-observation-run><option value="" ${!selected && !historicalJob ? 'selected' : ''}>跟随最新运行</option>
+    ${history.map(row => `<option value="job-${row.job?.position}" ${historicalJob === row ? 'selected' : ''}>第 ${row.job?.position} 个岗位 · 已上架</option>`).reverse().join('')}
+    ${runs.map((row, i) => `<option value="${escapeText(row.run_id)}" ${selected === row ? 'selected' : ''}>
+      第 ${i + 1} 次 · ${observedRunStates[row.status]}</option>`).reverse().join('')}</select></label>
+    ${run && !selected ? `<p class="observation-source">第 ${runs.indexOf(run) + 1} 次 · ${runLabel}</p>` : ''}</div>` : '';
+  return `<section class="page observation-detail" data-observation="${escapeText(device?.id ?? '')}" data-observation-record="${escapeText(run?.run_id ?? (historicalJob ? `job-${historicalJob.job?.position}` : ''))}">
+    <a class="task-back" href="#employees">‹ 返回 AI 员工</a>
+    <header class="page-head"><div><h1>${escapeText(label)}</h1>
+      <p class="sub">${escapeText(device?.name ?? '')} · DSH 观察 · ${status}</p></div></header>
+    ${runPicker || (observation?.historical_steps ? '<p class="observation-source">最近记录的步骤</p>' : '')}
+    ${renderActionFlow(nodes, '等待 DSH 上报步骤', posting || run ? { posting: posting ?? {} } : undefined)}
+    ${run ? renderActionDetails(tracedActionNodes(run, run === live)) : ''}</section>`;
+}
+
+function content(page: string, rows: Device[]) {
+  if (page === 'overview') return overview(rows);
+  if (page === 'executors') return executorTable(rows);
+  if (page === 'employees') {
+    const [, observed, run] = location.hash.split('/');
+    if (observed) return observedDetail(rows.find(row => row.id === observed), run);
+  }
+  if (['employees', 'client', 'screen'].includes(page)) return fleet(page, rows);
+  const notes: Record<string, string> = { clients: '已获授权的工作台显示在页首，接入的设备可在 AI 员工页查看。',
+    accounts: '当前版本尚未接入站点账号列表。', defs: '当前版本从服务端定义文件加载任务类型和站点档案。' };
+  return '<section class="page">' + heading(titles[page]!, '当前客户工作台') + '<div class="panel">'
+    + empty(titles[page]!, notes[page]!) + '</div></section>';
+}
+
+function render() {
+  const page = route();
+  for (const card of main.querySelectorAll<HTMLDetailsElement>('details[data-employee]')) {
+    if (card.open) expandedEmployees.add(card.dataset.employee!);
+    else expandedEmployees.delete(card.dataset.employee!);
+  }
+  document.title = (session ? titles[page] : '管理员登录') + ' · Beacon 任务中心';
+  app.dataset.login = String(!session);
+  for (const link of document.querySelectorAll<HTMLAnchorElement>('.nav-sec a, .pv a')) {
+    const key = link.hash.slice(1);
+    const active = link.closest('.pv') && key === 'overview' ? !['client', 'screen'].includes(page) : key === page;
+    link.dataset.on = String(active);
+    if (active) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
+  }
+  logout.hidden = !session;
+  connection.dataset.ok = String(Boolean(session && devices && !error));
+  document.querySelector('#connection-text')!.textContent = error ? '连接异常' : devices ? '已连接' : session ? '读取中' : '待登录';
+  if (session && (page === 'tasks' || page === 'waiting' || page === 'execution-board')) {
+    tasks.open(location.hash.slice(1), clientId);
+    return;
+  }
+  tasks.leave();
+  if (!session) { main.innerHTML = authPage(); return; }
+  if (error || !devices) {
+    main.innerHTML = '<section class="page">' + heading(titles[page]!, '当前客户工作台') + '<div class="panel">'
+      + (error ? empty('暂时无法确认设备状态', error) + '<button class="btn retry" id="retry">重新连接</button>'
+        : empty('正在读取设备状态', '正在连接任务中心。')) + '</div></section>';
+    return;
+  }
+  const previous = main.querySelector<HTMLElement>('[data-observation]');
+  const canvasLeft = previous?.querySelector('.flow-canvas')?.scrollLeft ?? 0;
+  const detailsOpen = previous?.querySelector<HTMLDetailsElement>('[data-action-details]')?.open ?? false;
+  const top = main.scrollTop;
+  const next = content(page, devices);
+  if (previous && next === lastObservationView) return;
+  main.innerHTML = next;
+  refreshActionClocks(main);
+  const shown = main.querySelector<HTMLElement>('[data-observation]');
+  lastObservationView = shown ? next : undefined;
+  if (previous && shown && previous.dataset.observation === shown.dataset.observation && previous.dataset.observationRecord === shown.dataset.observationRecord) {
+    const canvas = shown.querySelector('.flow-canvas');
+    const details = shown.querySelector<HTMLDetailsElement>('[data-action-details]');
+    if (canvas) canvas.scrollLeft = canvasLeft;
+    if (details) details.open = detailsOpen;
+    main.scrollTop = top;
+  }
+}
+
+main.addEventListener('click', event => {
+  if ((event.target as Element).closest('[data-flow-locate]')) locateFlowStep(main);
+});
+main.addEventListener('change', event => {
+  if (!(event.target instanceof HTMLSelectElement) || !event.target.matches('[data-observation-run]')) return;
+  const device = event.target.closest<HTMLElement>('[data-observation]')?.dataset.observation;
+  if (device) location.hash = `employees/${device}${event.target.value ? '/' + event.target.value : ''}`;
+});
+
+async function refresh() {
+  const version = generation;
+  if (!session || reading === version) return;
+  reading = version;
+  try {
+    const result = await loadExecutors({ clientId });
+    if (version !== generation) return;
+    if (error || JSON.stringify(result) !== JSON.stringify(devices)) {
+      error = ''; devices = result; render();
+    }
+  } catch (e) {
+    if (version !== generation) return;
+    devices = undefined;
+    error = e instanceof ApiFailure ? e.message : '暂时无法连接任务中心，恢复后将自动刷新。';
+    if (e instanceof ApiFailure && e.status === 401) { clearSession(); error = '登录已过期，请重新登录。'; }
+    render();
+  } finally { if (reading === version) reading = undefined; }
+}
+function clearSession() {
+  generation++; session = undefined; devices = undefined; clientId = ''; error = ''; checking = false;
+  workspaceSelect.replaceChildren(); workspaceName.textContent = ''; logout.removeAttribute('title');
+  expandedEmployees = new Set();
+}
+function acceptSession(value: WebSession) {
+  generation++; session = value; checking = false; error = ''; devices = undefined; loginName = '';
+  const saved = sessionStorage.getItem('beacon.workspace');
+  const selected = value.workspaces.find(w => w.id === saved) ?? value.workspaces[0]!;
+  clientId = selected.id;
+  workspaceSelect.replaceChildren(...value.workspaces.map(w => new Option(w.name, w.id)));
+  workspaceSelect.value = clientId;
+  workspaceSelect.hidden = value.workspaces.length < 2;
+  workspaceName.hidden = !workspaceSelect.hidden;
+  workspaceName.textContent = selected.name;
+  logout.title = value.user.username + ' · 退出登录';
+  render(); void refresh();
+}
+async function restoreSession() {
+  clearSession(); checking = secure; render();
+  if (!secure) return;
+  const version = generation;
+  try {
+    const value = await readSession();
+    if (version === generation) acceptSession(value);
+  } catch (e) {
+    if (version !== generation) return;
+    checking = false;
+    if (!(e instanceof ApiFailure && e.status === 401)) error = '暂时无法连接工作台，请稍后重试。';
+    render();
+  }
+}
+main.addEventListener('submit', async event => {
+  event.preventDefault();
+  const form = event.target as HTMLFormElement;
+  if (form.id === 'login' && secure) {
+    const button = form.querySelector('button')!;
+    if (button.disabled) return;
+    const version = ++generation;
+    loginName = form.querySelector<HTMLInputElement>('#username')!.value.trim();
+    const field = form.querySelector<HTMLInputElement>('#password')!;
+    button.disabled = true; button.textContent = '登录中…';
+    try {
+      const value = await readSession({ username: loginName, password: field.value });
+      if (version === generation) { acceptSession(value); authChanges?.postMessage('changed'); }
+    } catch (e) {
+      if (version !== generation) return;
+      error = e instanceof ApiFailure && e.status === 401 ? '账号或密码不正确。'
+        : e instanceof ApiFailure ? e.message : '暂时无法连接工作台，请重试。';
+      render(); main.querySelector<HTMLInputElement>('#password')?.focus();
+    }
+  }
+});
+main.addEventListener('click', event => {
+  const button = (event.target as Element).closest('button');
+  const selected = button?.dataset.filter;
+  if (selected === 'all' || selected === 'online' || selected === 'offline') { filter = selected; render(); }
+  if (button?.id === 'retry') void refresh();
+});
+workspaceSelect.addEventListener('change', () => {
+  const selected = session?.workspaces.find(w => w.id === workspaceSelect.value);
+  if (!selected) return;
+  generation++; clientId = selected.id; devices = undefined; error = ''; filter = 'all';
+  sessionStorage.setItem('beacon.workspace', clientId); render(); void refresh();
+});
+logout.addEventListener('click', async () => {
+  logout.disabled = true;
+  try {
+    await endSession(); clearSession(); sessionStorage.removeItem('beacon.workspace'); render(); authChanges?.postMessage('changed');
+  } catch { error = '退出未完成，请检查连接后再次点击退出。'; render(); }
+  finally { logout.disabled = false; }
+});
+authChanges?.addEventListener('message', () => { void restoreSession(); });
+const theme = document.documentElement;
+theme.dataset.theme = localStorage.getItem('bc.theme') === 'dark' ? 'dark' : '';
+document.querySelector('#theme')!.addEventListener('click', () => {
+  theme.dataset.theme = theme.dataset.theme === 'dark' ? '' : 'dark'; localStorage.setItem('bc.theme', theme.dataset.theme);
+});
+app.dataset.nav = localStorage.getItem('bc.nav') === 'collapsed' ? 'collapsed' : 'expanded';
+document.querySelector('#collapse')!.addEventListener('click', () => {
+  app.dataset.nav = app.dataset.nav === 'collapsed' ? 'expanded' : 'collapsed'; localStorage.setItem('bc.nav', app.dataset.nav);
+});
+for (const key of ['bc.app', 'bc.route', 'bc.client', 'bc.logged']) localStorage.removeItem(key);
+window.addEventListener('hashchange', () => { filter = 'all'; render(); main.scrollTop = 0; });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { void refresh(); void tasks.refresh(); } });
+window.setInterval(() => { if (!document.hidden) void refresh(); }, 2000);
+window.setInterval(() => { if (!document.hidden) void tasks.refresh(); }, 2000);
+window.setInterval(() => { if (!document.hidden) refreshActionClocks(main); }, 1000);
+void restoreSession();

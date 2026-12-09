@@ -1,0 +1,7 @@
+{
+  "id": "xiaohongshu",
+  "max_concurrency_per_account": 1,
+  "max_tasks_per_hour": 0,
+  "min_interval_seconds": 0,
+  "notes": "站点占位。实际执行规则待确认。"
+}

@@ -1,0 +1,4 @@
+- insert:
+    - id: beacon-native
+      name: '@beacon/dsh-plugin'
+      config: {}

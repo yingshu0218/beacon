@@ -1,0 +1,85 @@
+import { Ajv } from 'ajv';
+import type { FastifyInstance } from 'fastify';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { CallToolRequestSchema, ListToolsRequestSchema, ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { ApiError, forbidden, invalid, type CreateTask, type ProjectCreate } from './model.ts';
+import { assignmentFields, projectInput, projectRequired } from './contracts.ts';
+import { toolValue } from './native-tools.ts';
+import type { TaskService } from './service.ts';
+
+const text = { type: 'string', minLength: 1, maxLength: 200 };
+const template = { task_type_id: text };
+const object = (properties: Record<string, unknown>, required = Object.keys(properties)) =>
+  ({ type: 'object' as const, properties, required, additionalProperties: false });
+const tools = {
+  beacon_list_templates: { description: '列出 Beacon 任务模板、业务目标和计量单位。可选择包含占位模板。',
+    inputSchema: object({ include_drafts: { type: 'boolean' } }, []) },
+  beacon_list_projects: { description: '查询当前工作台内的项目，可按任务模板筛选。', inputSchema: object(template, []) },
+  beacon_import_project: { description: '用确认过的项目元数据和来源摘要创建或更新一个项目。',
+    inputSchema: object(projectInput, [...projectRequired, 'source_key']) },
+  beacon_list_agents: { description: '列出模板和可选项目的就绪执行器。执行器可能离线。',
+    inputSchema: object({ ...template, project_id: text }, ['task_type_id']) },
+  beacon_create_execution: { description: '按已有模板创建待发起执行单。goal 只含业务数量和可选 UTC 截止时间。',
+    inputSchema: object({ ...template, ...assignmentFields, idempotency_key: text },
+      ['task_type_id', 'task_name', 'target_executor_id', 'idempotency_key']) },
+  beacon_dispatch_execution: { description: '把指定的待发起执行单交给已指派的执行器。重复调用复用同一执行单。',
+    inputSchema: object({ task_id: text }) },
+};
+type Tool = keyof typeof tools;
+const ajv = new Ajv();
+const checks = Object.fromEntries(Object.entries(tools).map(([name, tool]) => [name, ajv.compile(tool.inputSchema)]));
+
+export function registerEntryMcp(app: FastifyInstance, service: TaskService, notify: (client: string, executor: string) => Promise<void>) {
+  app.route({ method: ['POST', 'GET', 'DELETE'], url: '/api/v1/entry/mcp', async handler(req, reply) {
+    if (req.principal.role !== 'admin' || !req.headers.authorization) throw forbidden();
+    if (req.headers.origin) {
+      const origin = URL.parse(req.headers.origin);
+      if (!origin || !['https:', 'http:'].includes(origin.protocol) || origin.host !== req.headers.host) throw forbidden();
+    }
+    if (req.method !== 'POST') return reply.code(405).header('Allow', 'POST').send();
+    const client = req.principal.clientId;
+    const server = new Server({ name: 'beacon-entry', version: '1.0.0' }, { capabilities: { tools: {} } });
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: (Object.keys(tools) as Tool[])
+      .map(name => ({ name, ...tools[name], annotations: { readOnlyHint: name.startsWith('beacon_list_') } })) }));
+    server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+      if (!Object.hasOwn(tools, params.name)) throw new McpError(ErrorCode.MethodNotFound, '未知 Beacon 入口工具');
+      try {
+        const args = params.arguments ?? {};
+        if (!checks[params.name]!(args)) throw invalid('Beacon 入口工具参数不合法');
+        switch (params.name as Tool) {
+          case 'beacon_list_templates': {
+            const { task_types } = await service.catalog(client);
+            return toolValue({ templates: task_types.filter(row => row.draft ? args.include_drafts === true : row.executor_configured)
+              .map(({ id, version, name, instructions, completion_unit, goal, draft }) => ({ id, version, name, instructions, completion_unit, goal, draft })) });
+          }
+          case 'beacon_list_projects':
+            return toolValue(await service.projects(client, args.task_type_id as string | undefined));
+          case 'beacon_import_project':
+            return toolValue(await service.saveProject(client, args as unknown as ProjectCreate));
+          case 'beacon_list_agents':
+            return toolValue({ agents: await service.readyAgents(client, args.task_type_id as string, args.project_id as string | undefined) });
+          case 'beacon_create_execution': {
+            const input = args as Omit<Extract<CreateTask, { target_executor_id: string }>, 'client_id'>;
+            const { created: _created, ...task } = await service.create(client, { client_id: client, ...input }, 'mcp');
+            return toolValue(task);
+          }
+          case 'beacon_dispatch_execution': {
+            const { target, changed, ...task } = await service.dispatch(client, args.task_id as string);
+            if (changed) void notify(client, target);
+            return toolValue(task);
+          }
+        }
+      } catch (error) {
+        return toolValue({ error: error instanceof ApiError
+          ? { status: error.statusCode, code: error.code, message: error.message }
+          : { status: 500, code: 'INTERNAL_ERROR', message: '任务中心处理请求失败' } }, true);
+      }
+    });
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    await server.connect(transport);
+    reply.hijack();
+    try { await transport.handleRequest(req.raw, reply.raw, req.body); }
+    finally { await server.close(); }
+  } });
+}

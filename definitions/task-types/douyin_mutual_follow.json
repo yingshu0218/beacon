@@ -1,0 +1,12 @@
+{
+  "id": "douyin_mutual_follow",
+  "version": 1,
+  "name": "抖音互关",
+  "domain": "social",
+  "site_id": "douyin",
+  "executor_kind": "dsh",
+  "draft": true,
+  "instructions": "完成项目约定的抖音互关目标。",
+  "input_schema": false,
+  "output_schema": false
+}

@@ -1,13 +1,18 @@
 import Fastify, { type FastifyRequest } from 'fastify';
 import multipart from '@fastify/multipart';
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir, open, rm } from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
-import { extname, join } from 'node:path';
+import { basename, extname, join } from 'node:path';
 import type { Config, Principal } from './config.ts';
-import { ApiError, forbidden, id, invalid, timing, type Completion, type CreateTask } from './model.ts';
+import { ApiError, dispatchModes, forbidden, id, invalid, missing, statuses, timing,
+  type Completion, type CreateTask, type ProjectCreate, type ProjectFields, type Status } from './model.ts';
+import { assignmentFields, executionPlanningFields, projectFields, projectInput, projectRequired, scheduleItem, utcTimestamp } from './contracts.ts';
 import { openStore, type Store } from './storage/store.ts';
 import { TaskService } from './service.ts';
+import { registerMcp } from './mcp.ts';
+import { registerEntryMcp } from './entry-mcp.ts';
+import { registerWebAuth } from './web-auth.ts';
 
 declare module 'fastify' {
   interface FastifyInstance { store: Store; service: TaskService }
@@ -22,7 +27,7 @@ type Owner = { executor_id: string; claim_id: string };
 type TaskParams = { task_id: string };
 const executionError = object({ code: string, message: { type: 'string' }, retryable: { type: 'boolean' } });
 function worker(req: FastifyRequest) {
-  if (req.principal.role !== 'worker') throw forbidden();
+  if (req.principal.role !== 'worker' || req.principal.mcpKind) throw forbidden();
   return req.principal;
 }
 function admin(req: FastifyRequest) {
@@ -49,7 +54,6 @@ export async function buildApp(config: Config, clock: () => Date = () => new Dat
     timer.unref();
   });
   app.decorateRequest('principal');
-  app.addHook('onRequest', async req => { req.principal = config.authenticate(req.headers.authorization); });
   app.setErrorHandler((err: Error & { statusCode?: number; validation?: unknown }, _req, reply) => {
     if (err instanceof ApiError) return reply.code(err.statusCode).send({ error: { code: err.code, message: err.message } });
     if (err.validation || (err.statusCode && err.statusCode >= 400 && err.statusCode < 500)) {
@@ -59,14 +63,68 @@ export async function buildApp(config: Config, clock: () => Date = () => new Dat
   });
   app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: { code: 'NOT_FOUND', message: '接口不存在' } }));
   try {
+    registerWebAuth(app, config, clock);
+    const artifactDir = join(config.dataDir, 'artifacts');
+    await mkdir(artifactDir, { recursive: true });
+    const connections = registerMcp(app, service, clock, artifactDir);
+    registerEntryMcp(app, service, (client, target) => connections.notifyQueue(client, target));
     await app.register(multipart, { limits: { fileSize: Infinity, files: 1 } });
     const base = '/api/v1';
-    app.post<{ Body: CreateTask }>(base + '/tasks', { schema: { body: object({
-      client_id: string, task_type_id: string, params: {}, account_id: nullable(string), idempotency_key: string,
-    }, ['client_id', 'task_type_id', 'params', 'idempotency_key']) } }, async (req, reply) => {
+    const taskIdentity = { client_id: string, task_type_id: string, idempotency_key: string };
+    app.post<{ Body: CreateTask }>(base + '/tasks', { schema: { body: { oneOf: [
+      object({ ...taskIdentity, params: {}, account_id: nullable(string), dispatch_mode: { enum: dispatchModes } }, [...Object.keys(taskIdentity), 'params']),
+      object({ ...taskIdentity, ...assignmentFields, ...executionPlanningFields },
+        [...Object.keys(taskIdentity), 'task_name', 'target_executor_id']),
+    ] } } }, async (req, reply) => {
       const { created, ...response } = await service.create(admin(req), req.body);
+      if (created && 'dispatch_mode' in req.body && req.body.dispatch_mode === 'immediate') void connections.notifyQueue(req.principal.clientId);
       return reply.code(created ? 201 : 200).send(response);
     });
+    app.post<{ Params: TaskParams }>(base + '/tasks/:task_id/dispatch', { schema: { body: object({}) } }, async req => {
+      const client = admin(req);
+      const { target, changed, ...response } = await service.dispatch(client, req.params.task_id);
+      if (changed) void connections.notifyQueue(client, target);
+      return response;
+    });
+    app.get<{ Querystring: { limit?: string; before?: string; status?: Status; task_type_id?: string; project_id?: string } }>(base + '/tasks', { schema: {
+      querystring: object({ limit: { type: 'string', pattern: '^(?:[1-9][0-9]?|100)$' }, before: string,
+        status: { enum: statuses }, task_type_id: string, project_id: string }, []),
+    } }, async (req, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      const { limit, before, status, task_type_id, project_id } = req.query;
+      return service.list(admin(req), Number(limit ?? 50), before, status, task_type_id, project_id);
+    });
+    app.get(base + '/task-catalog', async (req, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      return service.catalog(admin(req));
+    });
+    app.get<{ Querystring: { from: string; until: string; include_drafts?: 'true' } }>(base + '/execution-board', {
+      schema: { querystring: object({ from: utcTimestamp, until: utcTimestamp, include_drafts: { const: 'true' } }, ['from', 'until']) },
+    }, async (req, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      return service.executionBoard(admin(req), req.query.from, req.query.until, req.query.include_drafts === 'true');
+    });
+    app.post<{ Body: { tasks: { task_id: string; planned_at: string }[] } }>(base + '/execution-board/dispatch', {
+      schema: { body: object({ tasks: { type: 'array', minItems: 1, maxItems: 100, items: scheduleItem } }) },
+    }, async req => {
+      const client = admin(req);
+      const receipts = await service.dispatchSchedule(client, req.body.tasks);
+      for (const target of new Set(receipts.filter(receipt => receipt.changed).map(receipt => receipt.target))) {
+        void connections.notifyQueue(client, target);
+      }
+      return { tasks: receipts.map(({ target: _target, changed: _changed, ...receipt }) => receipt) };
+    });
+    app.get<{ Querystring: { task_type_id?: string } }>(base + '/projects', {
+      schema: { querystring: object({ task_type_id: string }, []) },
+    }, async req => service.projects(admin(req), req.query.task_type_id));
+    app.get<{ Params: { project_id: string } }>(base + '/projects/:project_id',
+      async req => service.project(admin(req), req.params.project_id));
+    app.post<{ Body: ProjectCreate }>(base + '/projects', { schema: { body: object(projectInput, projectRequired) } }, async (req, reply) => {
+      const { created, project } = await service.saveProject(admin(req), req.body);
+      return reply.code(created ? 201 : 200).send({ project });
+    });
+    app.patch<{ Params: { project_id: string }; Body: Partial<ProjectFields> }>(base + '/projects/:project_id',
+      { schema: { body: object(projectFields, []) } }, async req => service.editProject(admin(req), req.params.project_id, req.body));
     app.get<{ Params: TaskParams }>(base + '/tasks/:task_id', async req => service.detail(admin(req), req.params.task_id));
     app.post<{ Body: { name: string; kinds: string[]; version: string } }>(base + '/executors/register', { schema: { body: object({
       name: string, version: string, kinds: { type: 'array', minItems: 1, items: string },
@@ -84,8 +142,18 @@ export async function buildApp(config: Config, clock: () => Date = () => new Dat
         { if: { properties: { outcome: { const: 'waiting_human' } } }, then: { required: ['wait_reason'], properties: { wait_reason: string } } },
       ],
     } } }, async req => service.complete(worker(req), req.body.executor_id, req.params.task_id, req.body.claim_id, req.body));
-    const artifactDir = join(config.dataDir, 'artifacts');
-    await mkdir(artifactDir, { recursive: true });
+    app.get<{ Params: TaskParams & { artifact_id: string } }>(base + '/tasks/:task_id/artifacts/:artifact_id', async (req, reply) => {
+      const artifact = await service.downloadArtifact(admin(req), req.params.task_id, req.params.artifact_id);
+      if (basename(artifact.path) !== artifact.path) throw missing('证据');
+      const file = await open(join(artifactDir, artifact.path), 'r').catch(error => {
+        if (error.code === 'ENOENT') throw missing('证据');
+        throw error;
+      });
+      const png = artifact.kind === 'screenshot' && extname(artifact.path).toLowerCase() === '.png';
+      reply.header('Cache-Control', 'private, no-store').header('X-Content-Type-Options', 'nosniff')
+        .header('Content-Disposition', (png ? 'inline' : 'attachment') + '; filename="' + artifact.path + '"');
+      return reply.type(png ? 'image/png' : 'application/octet-stream').send(file.createReadStream());
+    });
     app.post<{ Params: TaskParams }>(base + '/tasks/:task_id/artifacts', async req => {
       const identity = worker(req);
       if (!req.isMultipart()) throw invalid('证据需要 multipart 表单');

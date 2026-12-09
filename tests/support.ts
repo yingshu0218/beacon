@@ -24,10 +24,15 @@ type Center = Awaited<ReturnType<typeof buildApp>>;
 type Setup = { env: NodeJS.ProcessEnv; now: () => Date };
 export const openCenter = (s: Setup) => buildApp(readConfig(s.env), s.now);
 
-export async function fixture(t: TestContext) {
+export async function fixture(t: TestContext, options: { liepinVersion?: 1 | 2 } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'beacon-test-'));
   const definitions = join(root, 'definitions');
   await cp(new URL('../definitions/', import.meta.url), definitions, { recursive: true });
+  if (options.liepinVersion) {
+    for (let version = options.liepinVersion + 1; version <= 3; version++) {
+      await rm(join(definitions, 'task-types', `liepin_access_check-v${version}.json`), { force: true });
+    }
+  }
   const a = identity(), b = identity();
   const env = { BEACON_DATA_DIR: root, BEACON_DEFINITIONS_DIR: definitions, BEACON_CLIENTS: JSON.stringify([a, b]) };
   let instant = Date.parse('2026-01-01T00:00:00Z');

@@ -81,7 +81,7 @@ multipart 表单包含 `executor_id`、`claim_id`、`kind`、`file`。响应为 
 | EXECUTOR_ERROR | 执行器自身异常 | failed，可重试 |
 
 ## worker 必须遵守的行为
-1. 同一时间只执行一个任务。
+1. 旧 worker 同一时间只执行一个任务。支持下列并发协议的原生插件使用独立会话和浏览器资源。
 2. 领取前检查浏览器在线；不在线则不领取。
 3. 执行期间按间隔发心跳，心跳失败连续 3 次则停止任务。
 4. 只把执行器输出的 JSON 作为结果提交，不做修改。
@@ -90,3 +90,84 @@ multipart 表单包含 `executor_id`、`claim_id`、`kind`、`file`。响应为 
 完整版见后续的入口接口文档，这里只保证能创建和查看任务。
 - `POST /tasks` 接收 `client_id`、`task_type_id`、`params`、可空的 `account_id` 和 `idempotency_key`。客户与管理令牌一致，创建时锁定已载入的最高版本。首次返回 201，例如 `{"task_id":"task_...","status":"pending"}`。同一客户和幂等键再次提交返回 200、原任务 ID 和当前状态。
 - `GET /tasks/{task_id}` 使用管理令牌确定客户，返回 `task`、按时间排列的 `events`、`artifacts`。一个新任务的详情外形为 `{"task":{"id":"task_...","status":"pending","params":{"text":"hello"},"result":null},"events":[],"artifacts":[]}`，其中 task 的完整字段见 01。查询不到该客户的任务时返回 404。
+
+## DSH 直连与工作台在线状态
+
+- DSH 通过官方 MCP SDK 支持的 Streamable HTTP 连接 `/api/v1/mcp`，使用执行器 Bearer 令牌。配置中在客户的执行器绑定上指定 `mcp_kind: "dsh"`。身份和名称取自令牌绑定。该绑定只用于 MCP 直连。
+- 完成初始化后登记执行器。同一绑定的多次连接共用执行器 ID。工具 `beacon_status` 返回本机的 ID、名称、类型和在线状态。
+- 服务每 30 秒向空闲会话发起 MCP ping。完成握手、收到有效的工具请求或探测应答时记录 UTC 确认时间。最后一个有效会话明确断开，或最近 90 秒无法确认连接时，状态为 offline。重启后需要重新握手才能显示在线。
+- `GET /api/v1/executors` 接受客户管理令牌，只返回当前客户绑定且实际接入过的设备。响应为 `{"executors":[{"id":"exe_…","name":"…","kinds":["dsh"],"status":"online","last_heartbeat_at":"…"}]}`。工作台轮询列表不会刷新设备的确认时间。
+
+## 工作台管理员登录
+
+- 网页使用账号和密码登录。每名用户有独立的 `usr_ULID`、账号名、角色和明确授权的客户 ID 列表。首期仅开通现有工作台的一名管理员。新增客户时，已有用户的授权范围由这份列表决定。
+- `BEACON_WEB_USERS` 环境变量配置用户数组，每项包括 `id`、`username`、`role`（当前为 `admin`）、`password_hash` 和 `client_ids`。服务以加盐 scrypt 哈希校验密码。用户与站点登录账号分别管理。
+- `POST /api/v1/session` 接收 `username` 和 `password`。成功后设置 `HttpOnly`、`Secure`、`SameSite=Strict` 的会话 Cookie。响应包含当前用户的 ID、账号名、角色和获授权的工作台 ID、名称。凭据错误返回 401，短时间内多次失败返回 429。
+- `GET /api/v1/session` 恢复会话，响应与登录一致。刷新网页保留登录，`DELETE /api/v1/session` 退出并立即撤销该会话。会话有效期为 12 小时，由单实例服务在内存中管理，服务重启后重新登录。
+- 管理接口接受网页会话或原有的管理 Bearer 令牌。网页通过 `X-Beacon-Workspace` 指定工作台，缺省使用首个授权工作台。服务端逐次检查授权并按选定的客户过滤。基于浏览器会话的写操作校验请求来源。执行器接口继续要求相应的机器令牌。
+
+## DSH 原生插件领取与工作流
+
+- 插件启动及重新连接时通过 `resources/subscribe` 订阅 `beacon://queue` 并读取当前资源。资源只返回当前设备是否有可自动领取的任务。创建立即执行单后发送资源更新。设备满载、浏览器离线或网络中断时，任务留在队列。插件释放资源或重连时补查，并保留轮询兜底。
+- 原生插件通过 `beacon_claim` 领取。`mode: "automatic"` 只领取 `immediate`，`mode: "manual"` 也可领 `enqueue`。两种路径复用执行器、账号、频率限制、排序和原子加锁。`request_id` 使用每次领取生成的 UUID，重发同一键返回同一仍有效的领取。该领取已结束时返回冲突。普通 DSH MCP 连接继续提供 `beacon_status`。
+- 在 DSH 聊天输入「领取 Beacon 下一单」调用插件的本机工具，返回任务编号、无单、忙或浏览器离线。两种领取模式均创建 Beacon 专用 DSH 会话，使用当前 Profile 的默认业务模型。任务会话隐去全部全局工具，只保留插件在该会话作用域注册的任务入口工具；模块需要的能力由模块以同一会话作用域的工具提供。插件在首个浏览器操作前检查租约，运行期间用 `beacon_heartbeat` 续租，失锁、取消或心跳连续三次失败即停止。所有原生工作流提交按设备令牌、任务和本次 `claim_id` 校验。
+- `beacon_step` 保存 `task_id`、`claim_id`、`step_id`、`status`（`running` / `completed` / `waiting_human` / `failed`）和可选 `summary`。时间由服务记录。同次领取的相同步骤与状态重发不会重复记录或改写已有时间。`beacon_artifact` 在指定的执行中步骤上传 PNG，带 `upload_key` 防止重复文件和证据条目。`beacon_complete` 沿用原有回写及回执规则。
+- 猎聘通只读核对（`liepin_access_check`）依次准备浏览器、进入猎聘通、核对登录与可见的岗位管理入口、上传截图并回传结构化结果。登录失效或出现安全验证时立即转人工。v1 历史任务使用锁定的输入及账号绑定。v2 从 DSH 本机插件配置读取站点入口和 Ego Profile，成功回写 `completed_count: 1` 和 `completed_unit: "次核对"`。v2、v3 的浏览器入口和 Profile 按领取报告的本机账号绑定选取；领取带账号而该账号在本机没有绑定时直接转人工，不使用默认 Profile 顶替。
+- 中台当前没有运行中的取消通道：`beacon_heartbeat` 恒返回 `cancel_requested: false`，管理端只能取消 `pending` 和 `waiting_human` 的任务。插件对 `cancel_requested` 的处理因此是前向兼容的防御分支，不改变现有状态流转。
+
+## 原生插件能力与业务计量
+
+- 原生插件初始化后用 `beacon_register` 登记 `plugin_version` 与 `supported_task_types`。每项含 `id`、`version` 和布尔值 `ready`。服务按令牌绑定核对客户与设备并更新同一执行器记录。`GET /executors` 返回已登记的能力及原有在线信息。插件不登记站点参数、Profile ID 或账号凭据。
+- 本次 MCP 会话只有声明为就绪的任务版本可以领取该版本的指定执行器任务。两种领取模式和队列资源查询都匹配 `target_executor_id`。已有无指定执行器的任务沿用原领取规则。
+- `beacon_progress` 接收 `task_id`、`claim_id`、`completed_count`，返回本次领取累计确认的 `completed_count`。数量为非负安全整数，单位来自锁定的任务定义，写入校验沿用当前领取与租约规则。
+- 猎聘 v3 的模板定义业务目标、结果和指标。核对的动作、名称、顺序及浏览器参数由 DSH 插件定义。`beacon_step` 首次开始时附带有序 `workflow` 清单，每项含唯一 `id`、`label` 和 `description`。原样重报仍幂等，已经锁定的清单不可修改。结果中的截图必须来自本次领取的步骤证据。v1 与 v2 继续使用创建时锁定的定义。
+
+## 工作台任务
+
+- `GET /tasks?limit=…&before=…&status=…` 按创建时间倒序返回当前客户的任务、翻页游标 `next_before` 和跨分页及状态筛选的 `summary.completed_tasks`。`GET /task-catalog` 返回最新定义、其业务目标与节点，以及现有调用所需的客户账号目录。
+- 工作台任务首页展示已有模板的目标与指标。进入模板后，按模板 ID 查看各版本的执行单和当前实际执行的设备。`GET /tasks` 可传 `task_type_id`，此时列表、完成单数和 `active_executors` 均按该模板及当前客户统计，正在执行的设备统计覆盖全部分页和状态筛选。
+- 新版 `POST /tasks` 接收 `client_id`、`task_type_id`、`task_name`、`target_executor_id` 和 `idempotency_key`。锁定最新可建单的任务类型版本，目标执行器须属于当前客户且已登记该版本就绪。任务为 `pending` / `enqueue`。需要本机配置的版本只接受新版创建请求。其他任务类型继续接受原输入格式与 `dispatch_mode`。
+- 带 `goal` 元数据的模板允许建单指定 `goal: {"target_count": 50, "due_at": "…Z"}`。计量单位、默认数量、是否固定数量由模板确定。截止时间是业务目标，单独展示，沿用原领取和结果状态规则。
+- 管理入口 `POST /tasks/{task_id}/dispatch` 接受空 JSON 对象，允许当前客户把已指派的 `pending` 任务转入自动队列并通知指定设备。重发已发起的任务返回其当前状态和执行方式。
+- `GET /tasks/{task_id}` 返回锁定的 `definition` 和按领取区分的 `runs`。工作台刷新列表与详情，并显示目标 Agent、实际节点、业务完成量、时间和证据。
+- `GET /tasks/{task_id}/artifacts/{artifact_id}` 同时校验管理角色、客户、任务和证据归属，PNG 截图可预览，其他文件按附件下载。
+
+## 任务执行看板和日程编排
+
+- 工作台管理员可用 `GET /api/v1/execution-board?from=…&until=…` 查询当前客户的任务执行看板。工作台用本地日历的今日零点与次日零点产生 UTC 半开区间。接口分别返回 `running`（全量有效租约运行）与 `planned`（原计划时间在区间内，含已结束与待发起），提供项目、目标或实际执行器、当前节点、业务完成量和执行单 ID。正在执行且今日计划的单可同时出现在两组。AI 员工页仍按设备出卡。
+- 日程编排按已登记设备分组，为选中的待发起执行单设定当天的执行时分。看板添加 `include_drafts=true` 时还返回 `drafts`，含已指派且仍待发起的执行单。行项目返回 `target_executor_id` 和实际或目标执行器名称。无当日任务的设备也可显示空日程。
+- 管理入口 `POST /api/v1/execution-board/dispatch` 接收 `{tasks:[{task_id, planned_at}]}`，每次至多 100 张不同的已指派执行单。首次下发须为未来有效 UTC 时间，同一事务更新 `planned_at`、`scheduled_at` 和 `dispatch_mode: "immediate"`。已下发且计划相同的任务返回当前状态，计划不同则拒绝。成功后按设备通知 MCP 队列。插件到点领取，忙或离线时保留队列。现有单单发起入口继续支持立即入队或按原计划下发。
+- DSH 执行器通过 `beacon_list_assigned_tasks` 读取当前设备的执行单状态摘要，接受可选 `task_id` 精确查询，或用 `limit`、`before` 翻页（默认 50、最大 100）。返回 `tasks` 与 `next_before`，含计划时间、排队方式、当前步骤、完成量、待人工原因及最后更新时间。凭据只能访问本客户指派给本机的执行单。插件发起指定任务用 `beacon_dispatch_task({task_id})`，复用同一派单事务并保留已有计划。插件以中台状态为准，首次连接、刷新或重连时重新读取。
+
+### 单次执行的步骤快照兼容
+
+- 新版管理端建单可传 `planned_at`（UTC ISO 8601，创建时须为将来的时间）及现有可选 `orchestration`。设备日程编辑只调整执行时间。已有步骤快照仍按原记录展示。快照最多 30 个动作，每一步仍包含 `id` 和 `action`（1 至 80 个字母、数字、下划线或连字符）、`label`（1 至 120 字符）及 `description`（1 至 400 字符）。
+- 执行种类、目标和输入输出标准继续由 Beacon 的模板确定。DSH 若能接收编排，在 `beacon_register.supported_task_types` 对应版本上附带 `workflow_actions`（至多 50 个唯一的动作 ID），并声明并发协议 1。中台校验指定的执行器支持全部动作，领取时再核对实际会话的能力。未声明能力的现有 DSH 仍可执行未附带编排的定时单。
+- 编排执行单的 `beacon_claim.task` 增加 `orchestration`，包含 `schema_version: 1` 和原样锁定的步骤。插件按顺序把 `action` 映射到同一模块的本机处理器，使用步骤 ID 作为 `step_id` 回写。中台已预设工作流，此类 `beacon_step` 省略 `workflow`。继续按现有规则回传进度、证据和结果。脚本、账号登录态、Profile 与本机工具实现留在 DSH，编排描述按文本处理。
+
+## 入口 Agent
+
+- 入口 Agent 通过独立的 Streamable HTTP MCP 地址 `/api/v1/entry/mcp`，以已有的客户管理 Bearer 凭据连接。执行器凭据与浏览器会话不得调用。用户的自然语言由入口 Agent 按 Beacon 任务 Skill 转成结构化调用。
+- `beacon_list_templates` 返回入口支持的模板、目标和计量单位。`beacon_list_agents` 按模板查询当前客户配置就绪的执行器。`beacon_create_execution` 接收任务模板 ID、执行单名称、目标执行器 ID、幂等键和模板支持的业务目标 `goal`。仅在请求发起时调用 `beacon_dispatch_execution`。工具复用建单和派单事务，不接受浏览器配置、具体动作和模板变更。
+
+## 项目与员工运行
+
+- `GET /projects` 可按 `task_type_id` 筛选，`GET /projects/{project_id}` 读取档案。`POST /projects` 接收 `task_type_id`、`name`、`objective`、`idempotency_key`，以及可选 `source_key`、`account_id`、`allow_parallel`。重导更新同一项目的名称和目标，显式提供时更新账号和并发开关。`PATCH /projects/{project_id}` 修改名称、目标、账号或并发开关。模板不可更换。
+- 入口 MCP 提供 `beacon_list_projects`、`beacon_import_project`。项目 import 请求使用与 REST 相同的业务字段，强制 `source_key`，`beacon_list_templates` 可用 `include_drafts` 查询占位。工作空间来源只传摘要。
+- 建单额外支持 `project_id`、`role_name` 和可选 `resume_from: {task_id, claim_id}`。项目执行必须填写角色，账号从项目带出，目标设备、账号和模板锁定在本次执行。旧建单保持有效。`GET /tasks` 支持 `project_id`，列表、统计、执行器按项目过滤。
+- 客户的执行器列表提供当前执行记录，包括任务和项目名、角色名、当前步骤与业务完成量。会话记录从执行详情读取。普通 DSH 会话默认仅上报正在运行的数量。用户可明确批准观察本机的一条普通会话。
+
+## 原生执行插件并发协议
+
+- 在 `beacon_register` 增加可选 `plugin_id`、`protocol_version`、`max_concurrency` 和 `account_ids`。DSH 使用 `beacon.dsh`、版本 1。容量空值表示本机不设固定条数。账号只登记客户给的账号 ID。尚未声明协议的旧插件至少保持原串行接入行为。
+- 协议 1 的 `beacon_claim` 提供 `available_account_ids` 和 `allow_unbound`，仅从此次插件报告资源允许的账号和无账号执行中领取。插件通过本地映射独占每个 Profile，将不同领取分别关联浏览器任务空间和 DSH 会话。登记、领取和重连不传 Profile 标识。
+- `beacon_presence` 上报浏览器状态以及普通会话运行数量，连接断开或状态过期时显示未知。`beacon_session` 用持有的 `task_id`、`claim_id` 登记唯一 `session_id`。同一执行器上的同一会话只允许一个执行单持有。
+- 经用户批准后，DSH 本机插件可配置一条明确的普通会话 ID 和展示名称。`beacon_presence.observed_session` 上报该会话的名称、`running` 或 `idle` 状态，以及 DSH 已有的待办步骤摘要和状态。该会话拥有运行中的后台作业时也视为运行中。当前暂无步骤时可显示最近一次已记录的待办，标记为历史步骤。员工卡将它显示为 DSH 观察，沿用实时状态过期规则。观察不创建执行单、不发指令，不上传对话、文件或工具参数。
+- 用户单独批准的诚猎通上架批次，可在观察会话的本机配置增加 `actionTrace`。用绝对目录、文件名前缀和 UTC 起始时间限定批次，可指定截止时间。插件只读匹配的常规 JSONL 日志，不跟随文件符号链接。仍在观察的日志在本机聚合为浏览器上架或上架完成状态。截止时间已过的批次可通过 `beacon_presence.observed_session.action_runs` 回看最多 12 次历史记录，包含匿名 `run_id`、白名单动作状态和实测 `duration_ms`。逐动作只用于历史回看，保留脱敏回读判据。过期观察沿用既有规则。
+- 本机 `observeSession.postingProgress: true` 为该已批准普通会话启用 DSH 工具 `beacon_posting_progress`。同一批次沿用一个本机 `run_key`，`position` 从 1 开始，目标已知时可提供 `total`。开始与中台确认资料及流程时报告 `preparing`，开始操作浏览器时报告 `publishing`，确认当前岗位提交成功时报告 `posted`。明确还有下一岗位时报告 `next`，下一岗位可从再次确认资料或浏览器上架开始。整个任务实际完成才报告 `finished`。正在执行的阶段可以报告 `waiting_human` 或 `failed`。重复报告不会重复计量。该工具只接收上述事件和数字，不操作招聘网站。
+- `beacon_presence.observed_session.posting` 在实时视图同步 `phase`（`prepare` / `browser` / `posted`）、`state`、已确认时的 `decision`（`next` / `done`）和已知的岗位序号与累计数量 `job`（`position`、`completed`、可选 `total`）。准备、浏览器上架、上架完成和两个去向用同一横向画布显示。上架完成仅代表当前岗位。浏览器日志只可证明浏览器阶段和岗位提交结果。岗位总数、准备工作及批次去向按 DSH 工作流的实际报告显示。快照按客户和已观察会话展示。不上传原始回读、文件名、路径、截图、岗位资料或本机 `run_key`。
+- 上架脚本可在 `beacon_posting_progress` 提供事件发生的 UTC `occurred_at`（带毫秒），省略时由插件在接收事件时记录。插件按当前岗位随已有 `posting` 上报最多 64 条有序 `timeline` 区间，包含类型、`started_at` 和已结束时的 `finished_at`。阶段切换结束上一段，重复事件保留原时间。中台验证区间顺序后计算 `timings`，合并同一阶段的多段执行耗时，按发生顺序保留独立风控区间。完成和继续分支在选择时记为即时节点。只读接口返回中台计算的耗时和运行中的计时起点。未记录的历史耗时显示为空。
+- 已确认的浏览器风控使用 `risk_control` 上报。当前浏览器执行计时停止，并在其后插入红色「遇到风控」节点，显示待人工并开始等待计时。人工处理后再次报告 `publishing` 时结束等待，保留该节点和耗时并重新开始浏览器执行计时。通用失败、历史中断和普通待人工不会推断为风控。此观察事件不更改执行单状态，也不执行任何站点操作。
+- 上架脚本提交后、等待平台结果前报告 `confirming`，此时 `phase: posted`、`state: running`，岗位数保持不变。平台明确确认后报告 `posted` 并结束核验计时。核验阶段遇风控时，区间的 `after: posted` 将红卡放在核验卡之后，恢复时须先用 `confirming` 恢复核验。仅当前实际执行的一个节点播放动效；风控待人工、决策与完成态使用静态状态。
+- 上架暂时执行失败后，只读复查若实际发现平台验证码或安全限制，允许单独追加 `risk_control`。此事件记录复查时刻并开始人工等待，已结束的执行区间保留原结束时间。
+- 已批准的本机会话可配置 `observeSession.postingJournal`，限定一个常规 JSONL 文件、批次 UUID 及已核对的历史完成数。脚本持久化连续 `seq`、`run_key`、`position`、可选 `total`、`event`、`occurred_at`。插件逐条校验、按序上报并在收到 MCP 确认后推进；断线重传保留原时间，启动时可从该文件恢复。启用该文件后，该会话的阶段以脚本事件为准。`posting_history` 可携带最多 12 条批次内已确认的历史岗位快照。原始文件和本机批次标识留在设备。

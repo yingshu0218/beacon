@@ -1,0 +1,36 @@
+{
+  "id": "liepin_access_check",
+  "name": "猎聘职位管理核对",
+  "version": 1,
+  "domain": "recruiting",
+  "site_id": "liepin",
+  "executor_kind": "dsh",
+  "instructions": "在指定的 Ego Profile 打开任务指定的猎聘招聘端，核对登录状态和职位管理入口，上传当前页面截图并回传结构化结果。登录失效或遇到验证码时转人工。全程只读。",
+  "default_params": { "entry_url": "https://h.liepin.com/job/showlistpage" },
+  "input_schema": {
+    "type": "object",
+    "required": ["entry_url"],
+    "additionalProperties": false,
+    "properties": {
+      "entry_url": { "type": "string", "maxLength": 512, "pattern": "^https://(?:h|lpt)\\.liepin\\.com(?:/[a-zA-Z0-9._~/%-]*)?$" },
+      "ego_profile_id": { "type": "string", "minLength": 1, "maxLength": 200 }
+    }
+  },
+  "workflow": [
+    { "id": "open_profile", "label": "打开 Ego Profile", "description": "在指定浏览器 Profile 创建本次任务的页面" },
+    { "id": "open_site", "label": "打开猎聘招聘端", "description": "进入建单时指定的诚猎通或企业猎聘通页面" },
+    { "id": "check_access", "label": "核对登录与岗位管理", "description": "验证招聘工作台已登录且岗位管理入口可见" },
+    { "id": "return_evidence", "label": "上传截图与结果", "description": "保存当前页面截图并回传结构化核对结果" }
+  ],
+  "output_schema": {
+    "type": "object",
+    "required": ["logged_in", "management_entry", "page_url", "screenshot_artifact_id"],
+    "additionalProperties": false,
+    "properties": {
+      "logged_in": { "const": true },
+      "management_entry": { "type": "string", "minLength": 1 },
+      "page_url": { "type": "string", "pattern": "^https://(?:h|lpt)\\.liepin\\.com/" },
+      "screenshot_artifact_id": { "type": "string", "pattern": "^art_[0-7][0-9A-HJKMNP-TV-Z]{25}$" }
+    }
+  }
+}

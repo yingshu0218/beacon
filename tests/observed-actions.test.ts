@@ -1,0 +1,43 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { readActionRuns } from '../worker-dsh/native/observed-actions.ts';
+
+test('只读取批准批次，在写入进行中和结束后准确返回动作状态与实测耗时', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'beacon-actions-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const at = '2026-01-02T03:04:05.000Z';
+  const previous = 'batch-private2-2026-01-02T03-04-04-000Z';
+  const current = 'batch-private1-2026-01-02T03-04-05-000Z';
+  const row = (step: string, phase: string, fields = {}) => ({ step, phase, at, ...fields });
+  const lines = (rows: object[]) => rows.map(item => JSON.stringify(item)).join('\n') + '\n';
+  const write = (name: string, events: string) => writeFile(join(directory, name + '.jsonl'), events);
+  await write(previous, lines([row('goto', 'start'), row('goto', 'end', { ms: 3100, ok: true }), { step: 'goto', blocked: true }]));
+  await writeFile(join(directory, previous + '.json'), 'not read');
+  const prefix = lines([row('goto', 'start'), row('goto', 'end', { ms: 1234, ok: true, readback: 'private value' }),
+    row('unknown', 'start', { secret: 'private value' }), row('title.fill', 'start', { expect: 'private value' })]);
+  await write(current, prefix + '{"partial":');
+  await write('other-2026-01-02T03-04-06-000Z', prefix);
+  await write('batch-date-2026-01-01T03-04-06-000Z', prefix);
+  await write('batch-future-2026-01-03T03-04-06-000Z', prefix);
+  await symlink(join(directory, current + '.jsonl'), join(directory, 'batch-link-2026-01-02T03-04-07-000Z.jsonl'));
+  const trace = { directory, filenamePrefix: 'batch-', from: '2026-01-02T00:00:00.000Z', until: '2026-01-02T09:00:00.000Z' };
+  const now = Date.parse(at) + 60_000;
+  const [blocked, active, ...unexpected] = await readActionRuns(trace, true, now);
+  assert.deepEqual(unexpected, []);
+  assert.deepEqual(blocked?.steps, { goto: { status: 'stopped', duration_ms: 3100 } });
+  assert.equal(blocked?.status, 'stopped');
+  assert.equal(active?.status, 'running');
+  assert.match(active!.run_id, /^[0-9a-f]{24}$/);
+  assert.deepEqual(active?.steps, { goto: { status: 'completed', duration_ms: 1234 }, 'title.fill': { status: 'running' } });
+  assert.doesNotMatch(JSON.stringify(active), /private|batch|filename|readback|\d{4}-\d{2}-\d{2}/);
+  assert.equal((await readActionRuns(trace, false, now)).at(-1)?.steps['title.fill']?.status, 'stopped');
+  assert.equal((await readActionRuns(trace, true, now + 10 * 60_000)).at(-1)?.status, 'stopped');
+  await write(current, prefix + lines([row('title.fill', 'end', { ok: false, ms: 456, readback: 'private error' })]));
+  const failed = (await readActionRuns(trace, true, now)).at(-1);
+  assert.equal(failed?.run_id, active?.run_id);
+  assert.equal(failed?.status, 'failed');
+  assert.deepEqual(failed?.steps['title.fill'], { status: 'failed', duration_ms: 456 });
+});

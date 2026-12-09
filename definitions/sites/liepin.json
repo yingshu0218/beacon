@@ -1,0 +1,7 @@
+{
+  "id": "liepin",
+  "max_concurrency_per_account": 1,
+  "max_tasks_per_hour": 12,
+  "min_interval_seconds": 0,
+  "notes": "猎头顾问使用诚猎通 h.liepin.com，职位管理入口为 /job/showlistpage。企业招聘方使用 lpt.liepin.com。按任务指定的入口与浏览器身份核对，登录失效或遇到安全验证时转人工。"
+}

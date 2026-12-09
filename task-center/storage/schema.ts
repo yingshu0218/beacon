@@ -6,6 +6,37 @@ function stamps(t: Knex.CreateTableBuilder) {
 }
 function key(t: Knex.CreateTableBuilder) { t.text('id').primary().notNullable(); }
 function client(t: Knex.CreateTableBuilder) { t.text('client_id').notNullable().references('clients.id'); }
+function dispatch(t: Knex.TableBuilder) {
+  t.text('dispatch_mode').notNullable().defaultTo('enqueue');
+  t.text('workflow_runs').notNullable().defaultTo('[]');
+  t.index(['client_id', 'executor_id', 'status']);
+  t.index(['client_id', 'created_at', 'id']);
+}
+function claimRequests(t: Knex.TableBuilder) {
+  t.text('request_id').nullable();
+  t.unique(['client_id', 'actor_id', 'request_id']);
+}
+function uploadRequests(t: Knex.TableBuilder) {
+  t.text('claim_id').nullable();
+  t.text('upload_key').nullable();
+  t.unique(['client_id', 'task_id', 'claim_id', 'upload_key']);
+}
+function assignment(t: Knex.TableBuilder) {
+  t.text('task_name').nullable();
+  // The create transaction validates this client-scoped binding. Add the column without rebuilding existing task rows.
+  t.text('target_executor_id').nullable();
+  t.index(['client_id', 'target_executor_id', 'status']);
+}
+function nativeRegistration(t: Knex.TableBuilder) { t.text('native_registration').nullable(); }
+function executionProject(t: Knex.TableBuilder) {
+  for (const column of ['project_id', 'role_name', 'resume_session_id']) t.text(column).nullable();
+  t.index(['client_id', 'project_id', 'status']);
+}
+function executionPlanning(t: Knex.TableBuilder) {
+  t.text('planned_at').nullable();
+  t.text('orchestration').nullable();
+  t.index(['client_id', 'planned_at', 'id']);
+}
 
 const tables: [string, (t: Knex.CreateTableBuilder) => void][] = [
   ['clients', t => {
@@ -19,13 +50,30 @@ const tables: [string, (t: Knex.CreateTableBuilder) => void][] = [
     t.text('id').notNullable(); t.integer('version').notNullable(); t.primary(['id', 'version']);
     t.text('domain').notNullable(); t.text('definition').notNullable();
   }],
+  // Per-workspace Chinese display name. The template id stays the unique call name
+  // and the version stays locked, so renaming never changes what Beacon dispatches.
+  ['task_type_names', t => {
+    client(t); t.text('task_type_id').notNullable(); t.text('display_name').notNullable();
+    t.primary(['client_id', 'task_type_id']);
+  }],
   ['executors', t => {
     key(t); t.text('name').unique().notNullable(); t.text('kinds').notNullable(); t.text('status').notNullable();
     t.text('last_heartbeat_at').notNullable(); t.text('token_hash').notNullable();
+    nativeRegistration(t);
   }],
   ['accounts', t => {
     key(t); client(t); t.text('site_id').notNullable().references('sites.id'); t.text('label').notNullable();
     t.text('executor_id').notNullable().references('executors.id'); t.text('status').notNullable();
+  }],
+  ['projects', t => {
+    key(t); client(t); t.text('task_type_id').notNullable(); t.text('name').notNullable(); t.text('objective').notNullable();
+    t.text('account_id').nullable().references('accounts.id'); t.boolean('allow_parallel').notNullable().defaultTo(true);
+    t.text('source_key').nullable(); t.unique(['client_id', 'task_type_id', 'source_key']);
+  }],
+  ['project_requests', t => {
+    client(t); t.text('idempotency_key').notNullable();
+    t.text('project_id').notNullable().references('projects.id');
+    t.primary(['client_id', 'idempotency_key']);
   }],
   ['tasks', t => {
     key(t); client(t); t.text('task_type_id').notNullable(); t.integer('task_type_version').notNullable();
@@ -40,6 +88,10 @@ const tables: [string, (t: Knex.CreateTableBuilder) => void][] = [
     }
     t.index(['client_id', 'status', 'executor_kind', 'priority', 'scheduled_at']);
     t.index(['client_id', 'account_id', 'status']);
+    dispatch(t);
+    assignment(t);
+    executionProject(t);
+    executionPlanning(t);
   }],
   ['task_events', t => {
     key(t); client(t); t.text('task_id').notNullable().references('tasks.id');
@@ -47,10 +99,12 @@ const tables: [string, (t: Knex.CreateTableBuilder) => void][] = [
     t.text('actor_type').notNullable(); t.text('actor_id').notNullable(); t.text('note').nullable();
     t.text('claim_id').nullable(); t.unique(['client_id', 'task_id', 'claim_id']);
     t.index(['client_id', 'task_id', 'created_at']);
+    claimRequests(t);
   }],
   ['artifacts', t => {
     key(t); client(t); t.text('task_id').notNullable().references('tasks.id'); t.text('kind').notNullable();
     t.text('path').notNullable(); t.index(['client_id', 'task_id']);
+    uploadRequests(t);
   }],
 ];
 
@@ -58,4 +112,11 @@ export async function initializeSchema(db: Knex.Transaction) {
   for (const [name, define] of tables) {
     if (!await db.schema.hasTable(name)) await db.schema.createTable(name, t => { define(t); stamps(t); });
   }
+  if (!await db.schema.hasColumn('tasks', 'dispatch_mode')) await db.schema.alterTable('tasks', dispatch);
+  if (!await db.schema.hasColumn('task_events', 'request_id')) await db.schema.alterTable('task_events', claimRequests);
+  if (!await db.schema.hasColumn('artifacts', 'upload_key')) await db.schema.alterTable('artifacts', uploadRequests);
+  if (!await db.schema.hasColumn('executors', 'native_registration')) await db.schema.alterTable('executors', nativeRegistration);
+  if (!await db.schema.hasColumn('tasks', 'target_executor_id')) await db.schema.alterTable('tasks', assignment);
+  if (!await db.schema.hasColumn('tasks', 'project_id')) await db.schema.alterTable('tasks', executionProject);
+  if (!await db.schema.hasColumn('tasks', 'planned_at')) await db.schema.alterTable('tasks', executionPlanning);
 }

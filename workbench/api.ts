@@ -1,0 +1,198 @@
+import type { NativeObservation } from '../task-center/native-observation.d.ts';
+
+export interface Device {
+  id: string;
+  name: string;
+  kinds: string[];
+  status: 'online' | 'offline';
+  last_heartbeat_at: string;
+  plugin_version?: string;
+  plugin_id?: string;
+  max_concurrency?: number | null;
+  protocol_version?: number;
+  account_ids?: string[];
+  presence?: { browser: 'ready' | 'offline' | 'unconfigured'; ordinary_running: number; reported_at: string;
+    observed_session?: NativeObservation;
+  };
+  active_executions?: { id: string; project_id: string | null; project_name: string | null; task_name: string; template_name: string; role_name: string | null;
+    step: string | null; completed_count?: number; completion_unit?: string }[];
+  supported_task_types?: { id: string; version: number; ready: boolean; workflow_actions?: string[] }[];
+}
+export interface WebSession {
+  user: { id: string; username: string; role: 'admin' };
+  workspaces: { id: string; name: string }[];
+}
+type Access = string | { clientId: string };
+
+export type TaskStatus = 'pending' | 'running' | 'waiting_human' | 'succeeded' | 'failed' | 'canceled';
+export type DispatchMode = 'immediate' | 'enqueue';
+export interface TaskListItem {
+  id: string; task_type_name: string; task_type_id: string; task_type_version: number; status: TaskStatus;
+  dispatch_mode: DispatchMode; attempt: number; created_at: string; updated_at: string;
+  task_name: string | null; target_executor_id: string | null; target_executor_name: string | null;
+  executor_name?: string | null;
+  project_id?: string | null; role_name?: string | null;
+}
+export interface TaskPage { tasks: TaskListItem[]; next_before: string | null; summary?: { completed_tasks: number };
+  active_executors?: { id: string; name: string; running_tasks: number }[];
+}
+export interface BoardItem {
+  id: string; task_name: string; status: TaskStatus; dispatch_mode: DispatchMode;
+  target_executor_id: string | null;
+  project_name: string | null; role_name: string | null; executor_name: string | null; current_step: string | null;
+  planned_at: string | null; scheduled_at: string; started_at: string | null; finished_at: string | null;
+  wait_reason: string | null; completed_count?: number; completion_unit?: string; target_count?: number;
+}
+export interface ExecutionBoard { running: BoardItem[]; planned: BoardItem[]; drafts?: BoardItem[] }
+export interface ScheduledTask { task_id: string; planned_at: string }
+export interface ExecutionGoal { target_count: number; due_at?: string }
+type GoalDefinition = { default_count: number; fixed?: true };
+export interface CatalogType {
+  id: string; version: number; name: string; executor_kind: string; instructions: string; site_id: string;
+  executor_configured?: true; completion_unit?: string; goal?: GoalDefinition; draft?: true;
+}
+export interface TaskCatalog {
+  task_types: CatalogType[];
+  accounts: { id: string; label: string; site_id: string; executor_id: string; status: 'active' | 'login_expired' | 'disabled' }[];
+}
+export interface ProjectFields { name: string; objective: string; allow_parallel: boolean; account_id: string | null }
+export interface Project extends ProjectFields { id: string; task_type_id: string }
+export interface AssignedTaskInput { task_type_id: string; task_name: string; target_executor_id: string; idempotency_key: string; goal?: ExecutionGoal;
+  project_id?: string; role_name?: string; resume_from?: { task_id: string; claim_id: string };
+  planned_at?: string; orchestration?: Orchestration;
+}
+interface LegacyTaskInput {
+  task_type_id: string; params: unknown; account_id: string | null; dispatch_mode: DispatchMode; idempotency_key: string;
+}
+export type TaskInput = AssignedTaskInput | LegacyTaskInput;
+export interface StepDefinition { id: string; label: string; description: string }
+export interface Orchestration { schema_version: 1; steps: (StepDefinition & { action: string })[] }
+export interface TaskStep {
+  step_id: string; status: 'running' | 'completed' | 'waiting_human' | 'failed' | 'canceled';
+  started_at: string; finished_at: string | null; start_summary: string | null; summary: string | null; artifact_ids: string[];
+}
+export interface TaskRun {
+  claim_id: string; attempt: number; executor_name: string; status: TaskStatus;
+  started_at: string; finished_at: string | null; steps: TaskStep[];
+  completed_count?: number; workflow?: StepDefinition[]; session_id?: string; executor_id: string;
+}
+export interface TaskArtifact { id: string; kind: 'screenshot' | 'log' | 'file'; created_at: string }
+export interface TaskDetail {
+  task: Omit<TaskListItem, 'task_type_name'> & { params: unknown; result: unknown; account_id: string | null;
+    wait_reason: string | null; error: { code: string; message: string } | null; scheduled_at: string; max_attempts: number;
+    planned_at: string | null; orchestration: Orchestration | null };
+  definition: { id: string; name?: string; version: number; workflow?: StepDefinition[]; executor_configured?: true;
+    completion_unit?: string; goal?: GoalDefinition };
+  runs: TaskRun[];
+  events: { id: string; to_status: TaskStatus; created_at: string; note: string | null }[];
+  artifacts: TaskArtifact[];
+}
+
+export class ApiFailure extends Error {
+  status: number;
+  constructor(status: number, message?: string) {
+    super(message ?? ({ 401: '请登录工作台。', 403: '当前账号没有访问权限。', 404: '找不到当前工作台中的记录。',
+      429: '登录尝试过于频繁，请稍后再试。' } as Record<number, string>)[status]
+      ?? '暂时无法读取任务中心，请重试。');
+    this.status = status;
+  }
+}
+
+async function request(path: string, init: RequestInit, send = fetch) {
+  const res = await send('/api/v1/' + path, { credentials: 'same-origin', cache: 'no-store',
+    redirect: 'error', signal: AbortSignal.timeout(8000), ...init });
+  if (!res.ok) {
+    const body = [409, 422].includes(res.status) ? await res.json().catch(() => undefined) : undefined;
+    throw new ApiFailure(res.status, typeof body?.error?.message === 'string' ? body.error.message : undefined);
+  }
+  return res;
+}
+
+export async function readApi(path: string, access: Access, send = fetch): Promise<unknown> {
+  const init: RequestInit = typeof access === 'string'
+    ? { credentials: 'omit', headers: { authorization: 'Bearer ' + access } }
+    : { headers: { 'x-beacon-workspace': access.clientId } };
+  return (await request(path, init, send)).json();
+}
+
+export async function readSession(login?: { username: string; password: string }): Promise<WebSession> {
+  const init: RequestInit = login ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(login) } : {};
+  const data = await (await request('session', init)).json() as WebSession;
+  if (typeof data?.user?.username !== 'string' || data.user.role !== 'admin' || !Array.isArray(data.workspaces)
+      || !data.workspaces.length || !data.workspaces.every(w => w && typeof w.id === 'string' && typeof w.name === 'string')) {
+    throw new Error('工作台会话响应格式有误。');
+  }
+  return data;
+}
+
+export async function endSession() {
+  await request('session', { method: 'DELETE' });
+}
+
+function isDevice(value: unknown): value is Device {
+  if (typeof value !== 'object' || value === null) return false;
+  const row = value as Partial<Device>;
+  return typeof row.id === 'string' && typeof row.name === 'string' && Array.isArray(row.kinds)
+    && row.kinds.every(k => typeof k === 'string') && (row.status === 'online' || row.status === 'offline')
+    && typeof row.last_heartbeat_at === 'string' && Number.isFinite(Date.parse(row.last_heartbeat_at));
+}
+
+export async function loadExecutors(access: Access, send = fetch): Promise<Device[]> {
+  const data = await readApi('executors', access, send);
+  if (!data || typeof data !== 'object' || !('executors' in data) || !Array.isArray(data.executors)
+    || !data.executors.every(isDevice)) throw new Error('执行器列表响应格式有误，请重试。');
+  return data.executors;
+}
+
+export async function loadTaskList(clientId: string, filter: { status?: TaskStatus; before?: string; template?: string; project?: string }, send = fetch): Promise<TaskPage> {
+  const query = new URLSearchParams();
+  if (filter.status) query.set('status', filter.status);
+  if (filter.before) query.set('before', filter.before);
+  if (filter.template) query.set('task_type_id', filter.template);
+  if (filter.project) query.set('project_id', filter.project);
+  const data = await readApi('tasks' + (query.size ? '?' + query : ''), { clientId }, send) as TaskPage;
+  if (!Array.isArray(data?.tasks)) throw new Error('任务列表响应格式有误。');
+  return data;
+}
+export async function loadExecutionBoard(clientId: string, day: Date, includeDrafts = false, send = fetch): Promise<ExecutionBoard> {
+  const y = day.getFullYear(), m = day.getMonth(), d = day.getDate();
+  const query = new URLSearchParams({ from: new Date(y, m, d).toISOString(), until: new Date(y, m, d + 1).toISOString() });
+  if (includeDrafts) query.set('include_drafts', 'true');
+  const data = await readApi('execution-board?' + query, { clientId }, send) as ExecutionBoard;
+  if (!Array.isArray(data?.running) || !Array.isArray(data.planned)) throw new Error('执行看板响应格式有误。');
+  return data;
+}
+export async function dispatchSchedule(clientId: string, tasks: ScheduledTask[], send = fetch): Promise<void> {
+  await request('execution-board/dispatch', { method: 'POST',
+    headers: { 'x-beacon-workspace': clientId, 'content-type': 'application/json' }, body: JSON.stringify({ tasks }) }, send);
+}
+export async function loadProjects(clientId: string, template?: string): Promise<Project[]> {
+  const query = template ? '?task_type_id=' + encodeURIComponent(template) : '';
+  return (await readApi('projects' + query, { clientId }) as { projects: Project[] }).projects;
+}
+export async function loadProject(clientId: string, project: string): Promise<Project> {
+  return (await readApi('projects/' + encodeURIComponent(project), { clientId }) as { project: Project }).project;
+}
+export async function saveProject(clientId: string, input: ProjectFields & { task_type_id?: string; idempotency_key?: string }, projectId?: string): Promise<Project> {
+  const path = projectId ? 'projects/' + encodeURIComponent(projectId) : 'projects';
+  return (await (await request(path, { method: projectId ? 'PATCH' : 'POST',
+    headers: { 'x-beacon-workspace': clientId, 'content-type': 'application/json' }, body: JSON.stringify(input) })).json()).project;
+}
+export async function loadTaskCatalog(clientId: string, send = fetch): Promise<TaskCatalog> {
+  return await readApi('task-catalog', { clientId }, send) as TaskCatalog;
+}
+export async function loadTaskDetail(clientId: string, taskId: string, send = fetch): Promise<TaskDetail> {
+  return await readApi('tasks/' + encodeURIComponent(taskId), { clientId }, send) as TaskDetail;
+}
+export async function createTask(clientId: string, input: TaskInput, send = fetch): Promise<{ task_id: string }> {
+  return (await request('tasks', { method: 'POST', headers: { 'x-beacon-workspace': clientId, 'content-type': 'application/json' },
+    body: JSON.stringify({ client_id: clientId, ...input }) }, send)).json();
+}
+export async function dispatchTask(clientId: string, taskId: string, send = fetch): Promise<{ task_id: string; status: TaskStatus; dispatch_mode: DispatchMode }> {
+  return (await request('tasks/' + encodeURIComponent(taskId) + '/dispatch', { method: 'POST',
+    headers: { 'x-beacon-workspace': clientId, 'content-type': 'application/json' }, body: '{}' }, send)).json();
+}
+export async function loadArtifact(clientId: string, task: string, artifact: string, send = fetch): Promise<Blob> {
+  const route = 'tasks/' + encodeURIComponent(task) + '/artifacts/' + encodeURIComponent(artifact);
+  return (await request(route, { headers: { 'x-beacon-workspace': clientId }, signal: AbortSignal.timeout(20_000) }, send)).blob();
+}

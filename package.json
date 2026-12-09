@@ -7,7 +7,9 @@
     "node": ">=22.18.0"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p workbench --noEmit",
+    "workbench:build": "tsc -p workbench && cp workbench/*.html workbench/*.css workbench/dist/",
+    "dsh:build": "node worker-dsh/build-native.ts",
     "test": "npm run typecheck && node --test tests/*.test.ts",
     "start": "node task-center/main.ts",
     "worker:sample": "node worker-dsh/main.ts",
@@ -15,6 +17,7 @@
   },
   "dependencies": {
     "@fastify/multipart": "9.4.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "ajv": "8.20.0",
     "better-sqlite3": "13.2.0",
     "fastify": "5.12.8",

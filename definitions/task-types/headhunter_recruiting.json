@@ -1,0 +1,12 @@
+{
+  "id": "headhunter_recruiting",
+  "version": 1,
+  "name": "猎头招聘",
+  "domain": "recruiting",
+  "site_id": "liepin",
+  "executor_kind": "dsh",
+  "draft": true,
+  "instructions": "支持项目约定的招聘目标。",
+  "input_schema": false,
+  "output_schema": false
+}
