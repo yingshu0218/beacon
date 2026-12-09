@@ -11,6 +11,7 @@ import { callNativeTool, isNativeTool, nativeMcpBodyLimit, nativeTools, toolValu
 
 const probeInterval = 30_000;
 const expiresAfter = 90_000;
+const connector = { name: 'beacon', version: '0.1.0' };
 interface Session {
   id: string; who: WorkerIdentity; server: Server; transport: StreamableHTTPServerTransport; created: number;
   verified?: number; registration?: Promise<string>; probe?: Promise<void>; subscribed?: boolean;
@@ -94,7 +95,7 @@ export class McpConnections {
 
   private async create(who: WorkerIdentity) {
     const id = randomUUID();
-    const server = new Server({ name: 'beacon', version: '0.1.0' }, { capabilities: { tools: {}, resources: { subscribe: true } } });
+    const server = new Server(connector, { capabilities: { tools: {}, resources: { subscribe: true } } });
     const native = () => server.getClientVersion()?.name === nativeMcpClientName;
     function checkResource(uri: string) {
       if (uri !== queue.uri || !native()) throw new McpError(ErrorCode.InvalidParams, '资源不存在');
@@ -224,7 +225,7 @@ export function registerMcp(app: FastifyInstance, service: TaskService, clock: (
     handler: (req, reply) => connections.handle(req, reply) });
   app.get('/api/v1/executors', async (req, reply) => {
     if (req.principal.role !== 'admin') throw forbidden();
-    reply.header('Cache-Control', 'no-store');
+    reply.header('Cache-Control', 'no-store').header('X-Beacon-Connector-Version', connector.version);
     return connections.list(req.principal.clientId);
   });
   return connections;

@@ -1,4 +1,4 @@
-import { ApiFailure, endSession, loadExecutors, readSession, type Device, type WebSession } from './api.ts';
+import { ApiFailure, endSession, loadExecutorOverview, readSession, type Device, type ExecutorOverview, type WebSession } from './api.ts';
 import { taskViews } from './tasks.ts';
 import { legacyPostingNodes, locateFlowStep, observationActionNodes, postingNodes, refreshActionClocks, renderActionDetails, renderActionFlow, tracedActionNodes } from './action-flow.ts';
 
@@ -17,7 +17,7 @@ let session: WebSession | undefined;
 let clientId = '';
 let checking = true;
 let loginName = '';
-let devices: Device[] | undefined;
+let executorOverview: ExecutorOverview | undefined;
 let error = '';
 let generation = 0;
 let reading: number | undefined;
@@ -79,7 +79,8 @@ function deviceCard(device: Device) {
   return '<details class="ec employee-card" data-employee="' + escapeText(device.id) + '" ' + (expandedEmployees.has(device.id) ? 'open' : '')
     + ' data-s="' + (online ? 'idle' : 'offline') + '"><summary><div class="ec-top">'
     + '<span class="ec-av">' + escapeText(device.name.charAt(0).toUpperCase()) + '</span><span class="ec-id">'
-    + '<span class="ec-nm">' + escapeText(device.name) + '</span><span class="ec-role">' + escapeText(device.kinds.join(' · ').toUpperCase()) + '</span></span>'
+    + '<span class="ec-nm">' + escapeText(device.name) + '</span><span class="ec-role">' + escapeText(device.kinds.join(' · ').toUpperCase())
+    + ' · Beacon 插件 ' + escapeText(device.plugin_version ? 'v' + device.plugin_version : '未上报') + '</span></span>'
     + '<span class="ec-st" data-s="' + device.status + '"><i></i>' + (online ? '在线' : '离线') + '</span></div>'
     + '<p class="employee-summary">' + runs.length + ' 条 Beacon 执行中' + (observed ? ' · 1 条 DSH 观察' : '') + '</p></summary>'
     + '<div class="ec-meta"><span>' + browser + '</span><span>普通会话运行中 ' + (device.presence?.ordinary_running ?? '—') + '</span></div>'
@@ -99,16 +100,16 @@ function overview(rows: Device[]) {
     + '</div></div></div><div class="ov-kpis fleet-metrics">' + metrics + '</div>'
     + '<div class="section-title"><h2>AI 员工</h2><a href="#employees">查看全部</a></div>' + roster(rows, false) + '</section>';
 }
-function executorTable(rows: Device[]) {
+function executorTable(rows: Device[], connectorVersion: string | null) {
   const capabilities = (row: Device) => row.supported_task_types?.map(s =>
     escapeText(s.id + ' v' + s.version) + (s.ready ? ' · 就绪' : ' · 待配置')).join('<br>') || '—';
   const body = rows.map(row => '<tr><td>' + escapeText(row.name) + '</td><td><span class="badge-soft">' + escapeText(row.kinds.join(' · '))
     + '</span></td><td><span class="ec-st" data-s="' + row.status + '"><i></i>' + (row.status === 'online' ? '在线' : '离线')
-    + '</span></td><td>' + escapeText(row.plugin_version ?? '—') + '</td><td>' + capabilities(row) + '</td><td>'
+    + '</span></td><td>' + escapeText(row.plugin_version ?? '未上报') + '</td><td>' + capabilities(row) + '</td><td>'
     + (row.protocol_version ? row.max_concurrency ?? '不设限' : '1') + '</td><td class="mono">'
     + escapeText(time(row.last_heartbeat_at)) + '</td><td class="mono">' + escapeText(row.id) + '</td></tr>').join('');
-  return '<section class="page">' + heading('执行器', '设备完成 MCP 握手后自动登记。')
-    + '<div class="panel executor-panel"><table class="tbl"><thead><tr><th>机器名</th><th>执行器类型</th><th>状态</th><th>插件版本</th>'
+  return '<section class="page">' + heading('执行器', '中台连接器版本 · ' + (connectorVersion ? 'v' + connectorVersion : '暂不可用'))
+    + '<div class="panel executor-panel"><table class="tbl"><thead><tr><th>机器名</th><th>执行器类型</th><th>状态</th><th>Beacon 插件版本</th>'
     + '<th>任务能力</th><th>并发上限</th><th>最近确认</th><th>执行器 ID</th></tr></thead>'
     + '<tbody>' + body + '</tbody></table>' + (rows.length ? '' : empty('尚无已接入设备', '在本机 DSH 中启用 Beacon MCP 服务后，设备会显示在这里。')) + '</div></section>';
 }
@@ -164,9 +165,9 @@ function observedDetail(device: Device | undefined, requested?: string) {
     ${run ? renderActionDetails(tracedActionNodes(run, run === live)) : ''}</section>`;
 }
 
-function content(page: string, rows: Device[]) {
+function content(page: string, { executors: rows, connectorVersion }: ExecutorOverview) {
   if (page === 'overview') return overview(rows);
-  if (page === 'executors') return executorTable(rows);
+  if (page === 'executors') return executorTable(rows, connectorVersion);
   if (page === 'employees') {
     const [, observed, run] = location.hash.split('/');
     if (observed) return observedDetail(rows.find(row => row.id === observed), run);
@@ -193,15 +194,15 @@ function render() {
     if (active) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
   }
   logout.hidden = !session;
-  connection.dataset.ok = String(Boolean(session && devices && !error));
-  document.querySelector('#connection-text')!.textContent = error ? '连接异常' : devices ? '已连接' : session ? '读取中' : '待登录';
+  connection.dataset.ok = String(Boolean(session && executorOverview && !error));
+  document.querySelector('#connection-text')!.textContent = error ? '连接异常' : executorOverview ? '已连接' : session ? '读取中' : '待登录';
   if (session && (page === 'tasks' || page === 'waiting' || page === 'execution-board')) {
     tasks.open(location.hash.slice(1), clientId);
     return;
   }
   tasks.leave();
   if (!session) { main.innerHTML = authPage(); return; }
-  if (error || !devices) {
+  if (error || !executorOverview) {
     main.innerHTML = '<section class="page">' + heading(titles[page]!, '当前客户工作台') + '<div class="panel">'
       + (error ? empty('暂时无法确认设备状态', error) + '<button class="btn retry" id="retry">重新连接</button>'
         : empty('正在读取设备状态', '正在连接任务中心。')) + '</div></section>';
@@ -211,7 +212,7 @@ function render() {
   const canvasLeft = previous?.querySelector('.flow-canvas')?.scrollLeft ?? 0;
   const detailsOpen = previous?.querySelector<HTMLDetailsElement>('[data-action-details]')?.open ?? false;
   const top = main.scrollTop;
-  const next = content(page, devices);
+  const next = content(page, executorOverview);
   if (previous && next === lastObservationView) return;
   main.innerHTML = next;
   refreshActionClocks(main);
@@ -240,26 +241,26 @@ async function refresh() {
   if (!session || reading === version) return;
   reading = version;
   try {
-    const result = await loadExecutors({ clientId });
+    const result = await loadExecutorOverview({ clientId });
     if (version !== generation) return;
-    if (error || JSON.stringify(result) !== JSON.stringify(devices)) {
-      error = ''; devices = result; render();
+    if (error || JSON.stringify(result) !== JSON.stringify(executorOverview)) {
+      error = ''; executorOverview = result; render();
     }
   } catch (e) {
     if (version !== generation) return;
-    devices = undefined;
+    executorOverview = undefined;
     error = e instanceof ApiFailure ? e.message : '暂时无法连接任务中心，恢复后将自动刷新。';
     if (e instanceof ApiFailure && e.status === 401) { clearSession(); error = '登录已过期，请重新登录。'; }
     render();
   } finally { if (reading === version) reading = undefined; }
 }
 function clearSession() {
-  generation++; session = undefined; devices = undefined; clientId = ''; error = ''; checking = false;
+  generation++; session = undefined; executorOverview = undefined; clientId = ''; error = ''; checking = false;
   workspaceSelect.replaceChildren(); workspaceName.textContent = ''; logout.removeAttribute('title');
   expandedEmployees = new Set();
 }
 function acceptSession(value: WebSession) {
-  generation++; session = value; checking = false; error = ''; devices = undefined; loginName = '';
+  generation++; session = value; checking = false; error = ''; executorOverview = undefined; loginName = '';
   const saved = sessionStorage.getItem('beacon.workspace');
   const selected = value.workspaces.find(w => w.id === saved) ?? value.workspaces[0]!;
   clientId = selected.id;
@@ -315,7 +316,7 @@ main.addEventListener('click', event => {
 workspaceSelect.addEventListener('change', () => {
   const selected = session?.workspaces.find(w => w.id === workspaceSelect.value);
   if (!selected) return;
-  generation++; clientId = selected.id; devices = undefined; error = ''; filter = 'all';
+  generation++; clientId = selected.id; executorOverview = undefined; error = ''; filter = 'all';
   sessionStorage.setItem('beacon.workspace', clientId); render(); void refresh();
 });
 logout.addEventListener('click', async () => {

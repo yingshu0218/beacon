@@ -42,7 +42,13 @@ npm run demo
 
 ## Mac DSH 原生插件
 
-使用 DeepSeek Harness 桌面版 `0.2.2-rc.5`。在项目根目录执行以下命令构建并安装插件。
+使用 DeepSeek Harness 桌面版 `0.2.2-rc.5`。在 DSH 中让它通过本机 Shell 执行以下一行命令，或直接在 Mac 终端运行。脚本会下载并校验安装包，再安装到 `desktop` Profile。安装完成后重启 DSH。
+
+```sh
+installer=$(curl -fsS https://test.fpigeon.fun/downloads/beacon-dsh/install.sh) && bash -c "$installer"
+```
+
+从源码构建时，在项目根目录执行以下命令。
 
 ```sh
 npm run dsh:build

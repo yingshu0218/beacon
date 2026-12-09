@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { randomBytes } from 'node:crypto';
-import { createTask, dispatchTask, loadArtifact, loadExecutors, loadTaskList } from '../workbench/api.ts';
+import { createTask, dispatchTask, loadArtifact, loadExecutorOverview, loadExecutors, loadTaskList } from '../workbench/api.ts';
 
 test('工作台只从管理接口取当前客户的设备，鉴权失败或网络故障不能变成空列表', async () => {
   const credential = randomBytes(32).toString('hex');
@@ -29,6 +29,14 @@ test('网页登录后从同源会话读取授权工作台，无需向 JavaScript
     return Response.json({ executors: [] });
   });
   assert.deepEqual(devices, []);
+});
+
+test('工作台从管理响应读取中台连接器版本及执行器最后登记的版本', async () => {
+  const executor = { id: 'exe_example', name: 'DSH', kinds: ['dsh'], status: 'offline',
+    last_heartbeat_at: '2026-01-02T00:00:00.000Z', plugin_version: '1.5.0' };
+  assert.deepEqual(await loadExecutorOverview({ clientId: 'client-example' }, async () =>
+    Response.json({ executors: [executor] }, { headers: { 'x-beacon-connector-version': '0.1.0' } })),
+  { connectorVersion: '0.1.0', executors: [executor] });
 });
 
 test('工作台的列表、建单与证据请求均带当前客户，建单使用显式模式及幂等键', async () => {

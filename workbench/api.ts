@@ -18,6 +18,7 @@ export interface Device {
     step: string | null; completed_count?: number; completion_unit?: string }[];
   supported_task_types?: { id: string; version: number; ready: boolean; workflow_actions?: string[] }[];
 }
+export interface ExecutorOverview { executors: Device[]; connectorVersion: string | null }
 export interface WebSession {
   user: { id: string; username: string; role: 'admin' };
   workspaces: { id: string; name: string }[];
@@ -110,11 +111,15 @@ async function request(path: string, init: RequestInit, send = fetch) {
   return res;
 }
 
-export async function readApi(path: string, access: Access, send = fetch): Promise<unknown> {
+function readResponse(path: string, access: Access, send: typeof fetch) {
   const init: RequestInit = typeof access === 'string'
     ? { credentials: 'omit', headers: { authorization: 'Bearer ' + access } }
     : { headers: { 'x-beacon-workspace': access.clientId } };
-  return (await request(path, init, send)).json();
+  return request(path, init, send);
+}
+
+export async function readApi(path: string, access: Access, send = fetch): Promise<unknown> {
+  return (await readResponse(path, access, send)).json();
 }
 
 export async function readSession(login?: { username: string; password: string }): Promise<WebSession> {
@@ -136,14 +141,20 @@ function isDevice(value: unknown): value is Device {
   const row = value as Partial<Device>;
   return typeof row.id === 'string' && typeof row.name === 'string' && Array.isArray(row.kinds)
     && row.kinds.every(k => typeof k === 'string') && (row.status === 'online' || row.status === 'offline')
+    && (row.plugin_version === undefined || typeof row.plugin_version === 'string')
     && typeof row.last_heartbeat_at === 'string' && Number.isFinite(Date.parse(row.last_heartbeat_at));
 }
 
-export async function loadExecutors(access: Access, send = fetch): Promise<Device[]> {
-  const data = await readApi('executors', access, send);
+export async function loadExecutorOverview(access: Access, send = fetch): Promise<ExecutorOverview> {
+  const response = await readResponse('executors', access, send);
+  const data: unknown = await response.json();
   if (!data || typeof data !== 'object' || !('executors' in data) || !Array.isArray(data.executors)
     || !data.executors.every(isDevice)) throw new Error('执行器列表响应格式有误，请重试。');
-  return data.executors;
+  return { executors: data.executors, connectorVersion: response.headers.get('x-beacon-connector-version') };
+}
+
+export async function loadExecutors(access: Access, send = fetch): Promise<Device[]> {
+  return (await loadExecutorOverview(access, send)).executors;
 }
 
 export async function loadTaskList(clientId: string, filter: { status?: TaskStatus; before?: string; template?: string; project?: string }, send = fetch): Promise<TaskPage> {

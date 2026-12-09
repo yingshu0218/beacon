@@ -159,11 +159,16 @@ test('新版建单按客户指派已登记 Agent，创建只入队，发起通�
   await until(() => notice === 1);
   assert.equal(leaked, 0);
   await chosen.transport.terminateSession();
-  assert.equal((await f.get('executors')).json().executors.find((row: { id: string }) => row.id === executor_id).status, 'offline');
+  const getDevice = async () => (await f.get('executors')).json().executors.find((row: { id: string }) => row.id === executor_id);
+  const offline = await getDevice();
+  assert.equal(offline.status, 'offline');
+  assert.equal(offline.plugin_version, registration.plugin_version);
   assert.equal((await create({ idempotency_key: randomUUID() })).statusCode, 201);
   const reconnected = await f.connect();
   assert.equal(await reconnected.available(), false);
-  await reconnected.value('beacon_register', registration);
+  const upgraded = { ...registration, plugin_version: '0.2.1' };
+  assert.equal((await reconnected.value('beacon_register', upgraded)).executor_id, executor_id);
+  assert.equal((await getDevice()).plugin_version, upgraded.plugin_version);
   assert.equal(await reconnected.available(), true);
   const first = (await reconnected.take('automatic')).task;
   assert.equal(first.id, task_id);

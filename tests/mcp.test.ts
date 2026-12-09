@@ -33,6 +33,9 @@ test('MCP 从真实协议握手注册，管理列表按客户隔离，工具返�
   assert.equal((await fetch(endpoint, { headers: bearer(f.a.admin_token) })).status, 403);
   assert.equal((await fetch(endpoint, { headers: bearer(f.a.workers[1]!.token) })).status, 403);
   const { client, transport } = await connect();
+  const connectorVersion = client.getServerVersion()?.version;
+  assert.ok(connectorVersion);
+  assert.equal((await list()).headers['x-beacon-connector-version'], connectorVersion);
   assert.ok((await client.listTools()).tools.some(tool => tool.name === 'beacon_status'));
   const reply = await client.callTool({ name: 'beacon_status', arguments: {} });
   assert.notEqual(reply.isError, true);
