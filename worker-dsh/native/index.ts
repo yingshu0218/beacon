@@ -11,6 +11,7 @@ import { BeaconMcpClient, pluginVersion } from './mcp-client.ts';
 import { ModuleRegistry, parseTaskTypeRef, sessionInstruction } from './registry.ts';
 import { createProfileProbe } from './profile-probe.ts';
 import { openTaskProfiles, validProfile } from './task-profiles.ts';
+import { defaultSessionDirectory, readSessionSettings, sessionDirectory, sessionPlan, type SessionSettings } from './session-plan.ts';
 import { BeaconRunner, type LocalAccount, type SessionDriver } from './runner.ts';
 import { observeSession, type ObservedSession, type SessionProjections, type SessionWatch } from './observation.ts';
 import { readActionRuns, validActionTrace } from './observed-actions.ts';
@@ -70,6 +71,10 @@ interface Config {
   egoProfileId?: string;
   liepinEntryUrl?: string;
   sessionDirectory?: string;
+  /** 任务类型 → 会话工作区；缺省用 sessionDirectory。 */
+  sessionDirectories?: Record<string, string>;
+  /** follow：跟随中台续接；fresh：本机拒绝续接，交人工改用新会话。 */
+  sessionPolicy?: 'follow' | 'fresh';
   maxConcurrency?: number | null;
   accountProfiles?: Record<string, { egoProfileId: string; liepinEntryUrl?: string }>;
   observeSession?: SessionWatch;
@@ -83,11 +88,15 @@ interface Config {
 
 const textOutput = { schema: { type: 'string' as const }, render: (_args: unknown, value: string) => [{ type: 'text' as const, text: value }] };
 
-function dshSession(ctx: DshHost, cwd: string, center: BeaconMcpClient, managed: Set<string>): SessionDriver {
+function dshSession(ctx: DshHost, sessionSettings: SessionSettings, center: BeaconMcpClient, managed: Set<string>): SessionDriver {
   return async (task, module, execute, signal) => {
-    await mkdir(cwd, { recursive: true });
+    const plan = sessionPlan(task, sessionSettings);
+    // 中台首轮只接受原会话，本机不能偷偷换一个：拒绝续接就转人工。
+    if (plan.kind === 'reject') return { outcome: 'waiting_human', wait_reason: plan.reason };
+    const directory = sessionDirectory(sessionSettings, task.task_type_id);
+    await mkdir(directory, { recursive: true });
     signal.throwIfAborted();
-    const resume = task.resume_session_id;
+    const resume = plan.kind === 'resume' ? plan.sessionId : undefined;
     const sessionId = resume ?? 'session-' + randomUUID();
     const unavailable = { outcome: 'waiting_human', wait_reason: 'SESSION_UNAVAILABLE' } as const;
     if (resume && (managed.has(resume) || ctx.agents.get(resume))) return unavailable;
@@ -109,7 +118,7 @@ function dshSession(ctx: DshHost, cwd: string, center: BeaconMcpClient, managed:
     let handle: AgentHandle;
     try {
       handle = resume ? await ctx.agents.resume({ ...settings, resumeSessionId: resume })
-        : await ctx.agents.create({ ...settings, sessionId, meta: { cwd } });
+        : await ctx.agents.create({ ...settings, sessionId, meta: { cwd: directory } });
     } catch (error) {
       managed.delete(sessionId);
       if (resume && !signal.aborted) return unavailable;
@@ -120,7 +129,8 @@ function dshSession(ctx: DshHost, cwd: string, center: BeaconMcpClient, managed:
     try {
       signal.throwIfAborted();
       await center.session(task, sessionId, signal);
-      if (!resume) ctx.get('sessionTitle')?.rename(handle.agent.session, 'Beacon · ' + task.id);
+      // 续接的会话也改成当前任务：否则标题还挂着上一单的编号。
+      ctx.get('sessionTitle')?.rename(handle.agent.session, 'Beacon · ' + task.id);
       // 面板里编辑过的指令优先，未配置时使用模块自带的默认文案。
       const text = sessionInstruction(task, module);
       await ctx.sessionController.prompt({ sessionId, requestId: randomUUID(), mode: 'queue', content: [{ type: 'text', text }] }, signal);
@@ -141,10 +151,11 @@ export function apply(ctx: DshHost, config: Config) {
   const endpoint = URL.parse(config.endpoint);
   const credentialRef = config?.credentialRef ?? 'BEACON_DSH_TOKEN';
   const command = config?.egoCommand ?? join(homedir(), '.local', 'bin', 'ego-browser');
-  const cwd = config?.sessionDirectory ?? join(homedir(), 'Documents', 'deepseek-harness', 'default-workspace');
+  const sessionSettings = readSessionSettings({ sessionDirectory: config?.sessionDirectory,
+    sessionDirectories: config?.sessionDirectories, sessionPolicy: config?.sessionPolicy }, defaultSessionDirectory());
   const local = endpoint?.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname);
   if (!endpoint || (endpoint.protocol !== 'https:' && !local) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash
-      || !/^[A-Z_][A-Z_0-9]*$/.test(credentialRef) || !isAbsolute(command) || !isAbsolute(cwd)) {
+      || !/^[A-Z_][A-Z_0-9]*$/.test(credentialRef) || !isAbsolute(command)) {
     throw new Error('Beacon 插件的 MCP 地址、凭据变量或本机路径无效');
   }
   const browser = new EgoBrowser(command);
@@ -193,7 +204,7 @@ export function apply(ctx: DshHost, config: Config) {
   }, () => wake(), { plugin_id: 'beacon.dsh', protocol_version: 1, max_concurrency: maxConcurrency, account_ids: accountIds,
     supported_task_types: supported });
   const managed = new Set<string>();
-  const worker = new BeaconRunner(center, browser, dshSession(ctx, cwd, center, managed), modules, { defaultProfile, liepinEntryUrl, accountProfiles, maxConcurrency, ...(only ? { taskTypes: only } : {}),
+  const worker = new BeaconRunner(center, browser, dshSession(ctx, sessionSettings, center, managed), modules, { defaultProfile, liepinEntryUrl, accountProfiles, maxConcurrency, ...(only ? { taskTypes: only } : {}),
     taskProfile: taskId => taskProfiles.profile(taskId),
     onIdle(taskRan) { if (taskRan) wake(); } });
   // Read by the local panel; the queue loop refreshes the browser state.
@@ -217,9 +228,14 @@ export function apply(ctx: DshHost, config: Config) {
         script: worker.script(row.id),
         // Editable: the only part Beacon cannot know about this machine.
         profile: taskProfiles.profile(row.id) ?? null,
-        effectiveProfile: taskProfiles.profile(row.id) ?? defaultProfile ?? null };
+        effectiveProfile: taskProfiles.profile(row.id) ?? defaultProfile ?? null,
+        // 只读：任务对话开在哪个工作区，以及本机的续接策略。
+        sessionDirectory: sessionDirectory(sessionSettings, row.id),
+        sessionPolicy: sessionSettings.policy };
     }),
     defaultProfile: defaultProfile ?? null,
+    sessionDirectory: sessionSettings.defaultDirectory,
+    sessionPolicy: sessionSettings.policy,
     profilesFile: taskProfilesFile,
     active: worker.claims(),
     history: worker.history(),

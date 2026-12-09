@@ -98,6 +98,10 @@ export async function buildApp(config: Config, clock: () => Date = () => new Dat
       reply.header('Cache-Control', 'no-store');
       return service.catalog(admin(req));
     });
+    // 只改中文显示名：模板 id 仍是唯一调用名，版本也不动，已登记的执行器不受影响。
+    app.patch<{ Params: { task_type_id: string }; Body: { name: string | null } }>(base + '/task-types/:task_type_id', {
+      schema: { body: object({ name: { anyOf: [{ type: 'string', minLength: 1, maxLength: 120 }, { type: 'null' }] } }) },
+    }, async req => service.renameTemplate(admin(req), req.params.task_type_id, req.body.name));
     app.get<{ Querystring: { from: string; until: string; include_drafts?: 'true' } }>(base + '/execution-board', {
       schema: { querystring: object({ from: utcTimestamp, until: utcTimestamp, include_drafts: { const: 'true' } }, ['from', 'until']) },
     }, async (req, reply) => {

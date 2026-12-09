@@ -47,7 +47,7 @@ npm run demo
 ```sh
 npm run dsh:build
 '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh' \
-  plugin --profile desktop add "$PWD/worker-dsh/dist/beacon-dsh-plugin-1.4.1.tgz"
+  plugin --profile desktop add "$PWD/worker-dsh/dist/beacon-dsh-plugin-1.5.0.tgz"
 ```
 
 安装包自带 DSH Bundle。在 `~/.dsh/profiles/desktop/cordis.patch.yml` 现有列表末尾添加配置，覆盖 Bundle 插入的插件条目。
@@ -63,6 +63,10 @@ npm run dsh:build
 启动 DSH 时通过环境提供 `BEACON_DSH_TOKEN`。令牌在服务端 `BEACON_CLIENTS.workers` 上绑定当前客户与设备并设置 `mcp_kind: "dsh"`。插件沿用该 DSH Profile 的默认业务模型。任务会话使用插件在该会话作用域注册的任务入口工具。
 
 `egoProfileId` 在 DSH 插件本机配置中指定招聘浏览器 Profile。`liepinEntryUrl` 可设置猎聘入口，缺省使用 `https://h.liepin.com/job/showlistpage`。`egoCommand` 可覆盖 Ego Browser 命令的绝对路径。插件连接后登记支持的任务版本和本地配置状态，直接使用已有的 Ego 登录态。
+
+任务对话开在哪个工作区由 `sessionDirectory` 决定，默认 `~/Documents/deepseek-harness/beacon-tasks`，与日常会话分开；可用 `sessionDirectories` 按任务类型覆盖（`{ liepin_job_post: '/path/to/工作区' }`），未配置的类型回落到默认目录。面板里每个任务只读显示当前生效目录。
+
+续接由中台决定：只有领取带 `resume_session_id` 时才续接，插件会在续接后把会话标题改成当前任务 ID。`sessionPolicy: fresh` 是本机排障开关：带续接的单不再尝试原会话，直接以 `SESSION_REJECTED` 转人工，等在工作台改用新会话重新派发——中台首轮只接受原会话，插件不能私自换一个。
 
 ### 任务模块与路由
 
@@ -119,6 +123,8 @@ DSH 左侧「Beacon」面板显示设备状态、已注册任务版本和就绪�
 任务会话收到的指令取自中台锁定的任务定义，也就是 `definitions/task-types` 里的 `instructions`；插件只在后面补一句「调用哪个入口工具」，本地不保存指令文本。改措辞请改定义并发布新版本。
 
 工作台从「任务」进入「猎聘职位管理核对」后创建项目并关联该客户的已登记账号。项目页可创建执行单并填写本次角色。创建后在列表点「发起执行」，也可在指定 DSH 的普通对话输入「领取 Beacon 下一单」。「AI 员工」按设备展开查看并行执行和当前步骤。
+
+在模板页可以改**中文显示名**（`PATCH /api/v1/task-types/{task_type_id}`，名称 1–120 字，`null` 恢复定义自带名称）。改名只影响当前工作台的展示：模板 `id` 仍是唯一调用名，版本、已登记的执行器能力和已建执行单都不变；每个工作台各存一份，互不影响。任务列表、执行单详情、看板与入口 MCP 的模板列表都按改名后的中文名显示，`id` 仍作为 API / MCP 的调用名。
 
 在「任务执行看板 → 编排今日任务」为已指定设备的执行单填写时间，批量下发今日计划。DSH 到点通过现有 MCP 队列领取。插件按具体任务发起及读取中台状态的协议见 [DSH 接入文档](docs/dsh-posting-plugin-integration.md#接收日程和同步执行单)。
 

@@ -83,6 +83,8 @@ export interface TaskDetail {
     planned_at: string | null; orchestration: Orchestration | null };
   definition: { id: string; name?: string; version: number; workflow?: StepDefinition[]; executor_configured?: true;
     completion_unit?: string; goal?: GoalDefinition };
+  /** 工作台里这一模板当前的中文显示名；`definition.name` 仍是定义自带的名称。 */
+  template_name?: string;
   runs: TaskRun[];
   events: { id: string; to_status: TaskStatus; created_at: string; note: string | null }[];
   artifacts: TaskArtifact[];
@@ -180,6 +182,10 @@ export async function saveProject(clientId: string, input: ProjectFields & { tas
 }
 export async function loadTaskCatalog(clientId: string, send = fetch): Promise<TaskCatalog> {
   return await readApi('task-catalog', { clientId }, send) as TaskCatalog;
+}
+export async function renameTemplate(clientId: string, id: string, name: string | null, send = fetch): Promise<{ id: string; name: string }> {
+  return (await request('task-types/' + encodeURIComponent(id), { method: 'PATCH',
+    headers: { 'x-beacon-workspace': clientId, 'content-type': 'application/json' }, body: JSON.stringify({ name }) }, send)).json();
 }
 export async function loadTaskDetail(clientId: string, taskId: string, send = fetch): Promise<TaskDetail> {
   return await readApi('tasks/' + encodeURIComponent(taskId), { clientId }, send) as TaskDetail;

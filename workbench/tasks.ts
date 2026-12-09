@@ -1,5 +1,5 @@
 import { ApiFailure, createTask, dispatchSchedule, dispatchTask, loadArtifact, loadExecutionBoard, loadExecutors, loadProject, loadProjects,
-  loadTaskCatalog, loadTaskDetail, loadTaskList, saveProject,
+  loadTaskCatalog, loadTaskDetail, loadTaskList, renameTemplate, saveProject,
   type AssignedTaskInput, type CatalogType, type Device, type DispatchMode, type ExecutionBoard, type ExecutionGoal, type Project, type TaskCatalog, type TaskDetail,
   type TaskListItem, type TaskPage, type TaskStatus } from './api.ts';
 import { refreshActionClocks, renderActionFlow, taskActionNodes } from './action-flow.ts';
@@ -10,7 +10,8 @@ const stepStatuses = { ...statuses, completed: '已完成', pending: '等待执�
 const modes: Record<DispatchMode, string> = { immediate: '立即执行', enqueue: '仅入队' };
 const reasons: Record<string, string> = { LOGIN_EXPIRED: '猎聘登录已失效', CAPTCHA: '页面要求安全验证',
   LEASE_EXPIRED: '任务租约已到期', OUTPUT_INVALID: '结构化结果校验失败', TIMEOUT: '任务执行超时',
-  SESSION_UNAVAILABLE: '原 DSH 会话无法续接或正在使用', BROWSER_UNAVAILABLE: '项目的浏览器 Profile 暂不可用' };
+  SESSION_UNAVAILABLE: '原 DSH 会话无法续接或正在使用', SESSION_REJECTED: '本机要求新建会话，需在工作台改用新会话重新派发',
+  BROWSER_UNAVAILABLE: '项目的浏览器 Profile 暂不可用' };
 const esc = (value: string) => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
 const clock = (at: string) => new Date(at).toLocaleTimeString('zh-CN', { hour12: false });
 const fullTime = (at: string) => new Date(at).toLocaleString('zh-CN', { hour12: false });
@@ -33,6 +34,7 @@ function templateGoal(type: CatalogType) {
 
 function renderTemplates(catalog: TaskCatalog) {
   const cards = catalog.task_types.map(type => `<article class="panel template-card"><h2><a href="${templateLink(type.id)}">${esc(type.name)}</a></h2>
+    <p class="template-callname">调用名 <code>${esc(type.id)}</code> · v${type.version}</p>
     ${templateGoal(type)}<a class="btn sm" href="${templateLink(type.id)}">查看项目</a></article>`).join('');
   return `<section class="page"><header class="page-head"><h1>任务</h1></header>
     ${cards ? `<div class="template-grid">${cards}</div>` : '<p>当前没有任务模板。</p>'}</section>`;
@@ -45,6 +47,16 @@ function chooseExecutionTemplate(catalog: TaskCatalog) {
   return `<section class="page"><a class="task-back" href="#execution-board/plan">‹ 返回今日任务编排</a>
     <header class="page-head"><h1>选择任务模板</h1></header>
     ${cards ? `<div class="template-grid">${cards}</div>` : '<p>当前没有可派单的任务模板。</p>'}</section>`;
+}
+function templateEditor(type: CatalogType) {
+  return `<form class="panel template-rename" id="template-rename">
+    <div class="field"><label for="template-name">任务中文名</label>
+      <input id="template-name" name="name" class="input" required maxlength="120" value="${esc(type.name)}"></div>
+    <div class="template-rename-foot">
+      <p class="template-callname">唯一调用名 <code>${esc(type.id)}</code> · 版本 v${type.version}（改名不影响调用名和版本）</p>
+      <span><button class="btn sm" type="button" data-template-reset>恢复默认</button>
+      <button class="btn sm primary" type="submit">保存名称</button></span></div>
+    <p class="notice" role="alert"></p></form>`;
 }
 function projectCards(rows: Project[]) {
   return `<section class="task-projects"><div class="section-title"><h2>项目</h2></div>
@@ -82,7 +94,7 @@ function renderList(data: TaskPage, state: View) {
     ${project ? `<div class="right"><a class="btn" href="${projectLink(project.id)}/edit">编辑项目</a>
       ${type?.executor_configured && !type.draft && project.account_id ? `<a class="btn primary" href="${projectLink(project.id)}/new">创建执行单</a>` : ''}</div>`
     : type ? `<div class="right"><a class="btn primary" href="${templateLink(type.id)}/project">创建项目</a></div>` : ''}</header>
-    ${activity}${type && !project ? projectCards(state.projects ?? []) : ''}
+    ${type && !project ? templateEditor(type) : ''}${activity}${type && !project ? projectCards(state.projects ?? []) : ''}
     ${type ? `<div class="section-title"><h2>${project ? '执行记录' : '全部执行记录'}</h2><span class="sub">已完成 <strong>${data.summary?.completed_tasks ?? 0}</strong> 单</span></div>` : ''}
     ${selector}<p class="notice" role="alert">${esc(state.actionError ?? '')}</p><div class="panel">${content}${previous || data.next_before ? `<div class="panel-foot task-pages">
     <button class="btn sm" type="button" data-task-page="prev" ${previous ? '' : 'disabled'}>上一页</button>
@@ -138,6 +150,7 @@ function evidence(artifactId: string, label: string) {
 
 function renderDetail(detail: TaskDetail, selectedClaim?: string, dispatching = false, actionError?: string) {
   const { task, definition, artifacts, runs, events } = detail;
+  const templateName = detail.template_name ?? definition.name ?? definition.id;
   const run = runs.find(row => row.claim_id === selectedClaim) ?? runs.at(-1);
   const steps = run?.workflow ?? task.orchestration?.steps ?? definition.workflow ?? [];
   const complete = run?.steps.filter(step => step.status === 'completed').length ?? 0;
@@ -186,8 +199,8 @@ function renderDetail(detail: TaskDetail, selectedClaim?: string, dispatching = 
     <a class="btn sm" href="${project}/new">开启新会话</a>
     ${run?.session_id && run.finished_at ? `<a class="btn sm" href="${project}/new/${encodeURIComponent(task.id)}/${encodeURIComponent(run.claim_id)}">继续原会话</a>` : ''}</div>` : '';
   return `<section class="wfd"><div class="wfd-left"><header class="wfd-head"><a class="wfd-back" href="${project ?? templateLink(task.task_type_id)}" aria-label="返回执行记录">‹</a>
-    <div><h1>${esc(task.task_name ?? definition.name ?? definition.id)} ${badge(task)}</h1>
-      <div class="wfd-meta"><span class="mono">${esc(task.id)}</span><span>${esc(definition.name ?? definition.id)} · v${task.task_type_version}</span>
+    <div><h1>${esc(task.task_name ?? templateName)} ${badge(task)}</h1>
+      <div class="wfd-meta"><span class="mono">${esc(task.id)}</span><span>${esc(templateName)} · v${task.task_type_version}</span>
       ${task.role_name ? `<span>${esc(task.role_name)}</span>` : ''}${assignment || `<span>${modes[task.dispatch_mode]}</span>`}
       ${task.planned_at ? `<span>计划执行 ${timestamp(task.planned_at)}</span>` : ''}
       ${goal?.due_at ? `<span>目标截止 ${timestamp(goal.due_at)}</span>` : ''}</div></div></header>
@@ -410,6 +423,25 @@ export function taskViews(main: HTMLElement, expired: () => void) {
       } finally { state.creating = false; submit.disabled = false; }
       return;
     }
+    if (form.id === 'template-rename' && state?.template) {
+      event.preventDefault();
+      if (state.creating) return;
+      const notice = form.querySelector('[role="alert"]')!;
+      const name = String(new FormData(form).get('name') ?? '').trim();
+      if (!name) { notice.textContent = '请填写任务中文名。'; return; }
+      const submit = form.querySelector<HTMLButtonElement>('[type="submit"]')!;
+      notice.textContent = '';
+      state.creating = true; submit.disabled = true;
+      try {
+        await renameTemplate(state.client, state.template.id, name);
+        if (view === state) { state.catalog = undefined; state.template = undefined; void refresh(); }
+      } catch (error) {
+        if (state !== view) return;
+        if (error instanceof ApiFailure && error.status === 401) expired();
+        else notice.textContent = errorText(error);
+      } finally { state.creating = false; submit.disabled = false; }
+      return;
+    }
     if (form.id === 'project-form' && state?.kind === 'project-form' && state.template) {
       event.preventDefault();
       const notice = form.querySelector('[role="alert"]')!;
@@ -487,7 +519,20 @@ export function taskViews(main: HTMLElement, expired: () => void) {
     if (button.dataset.taskPage === 'prev' && !state.reading) { state.before.pop(); void refresh(); }
     if (button.dataset.dispatch) void startTask(state, button.dataset.dispatch);
     if (button.dataset.artifact && state.detail) void showArtifact(state, button.dataset.artifact);
+    if (button.hasAttribute('data-template-reset') && state.template) void restoreTemplateName(state, state.template.id);
   });
+
+  async function restoreTemplateName(state: View, id: string) {
+    try {
+      await renameTemplate(state.client, id, null);
+      if (state === view) { state.catalog = undefined; state.template = undefined; void refresh(); }
+    } catch (error) {
+      if (state !== view) return;
+      if (error instanceof ApiFailure && error.status === 401) { expired(); return; }
+      state.actionError = errorText(error);
+      void refresh();
+    }
+  }
 
   async function startTask(state: View, id: string) {
     if (state.dispatching.has(id)) return;
