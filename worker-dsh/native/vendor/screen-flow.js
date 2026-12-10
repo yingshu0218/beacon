@@ -6,6 +6,8 @@ const fs = await import("node:fs/promises");
 const ROOT = "__BEACON_WORKSPACE__";
 /* 拟人动作层随插件发布：这里指向插件包的 vendor 目录 */
 const SCRIPTS = "__BEACON_SCRIPTS_URL__";
+/* 插件状态目录：台账放这里 */
+const STATE = "__BEACON_STATE__";
 const { humanClick, humanClickLocator, humanDelay } = await import(`${SCRIPTS}/human.js`);
 const { resolve } = await import(`${SCRIPTS}/locate.js`);
 
@@ -417,12 +419,13 @@ async function sendFollowUp(resId, job) {
 /* ---------------- 台账 ---------------- */
 
 async function loadLedger() {
-  try { return JSON.parse(await fs.readFile(`${ROOT}/data/screening/ledger.json`, "utf8")); }
+  try { return JSON.parse(await fs.readFile(`${STATE}/ledger/liepin_screening.json`, "utf8")); }
   catch { return { updatedAt: null, greeted: {} }; }
 }
 async function saveLedger(ledger) {
+  await fs.mkdir(`${STATE}/ledger`, { recursive: true });
   ledger.updatedAt = new Date().toISOString();
-  await fs.writeFile(`${ROOT}/data/screening/ledger.json`, JSON.stringify(ledger, null, 2), "utf8");
+  await fs.writeFile(`${STATE}/ledger/liepin_screening.json`, JSON.stringify(ledger, null, 2), "utf8");
 }
 
 /* ---------------- 分派 ---------------- */

@@ -17,6 +17,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { egoLaunchEnv } from './ego.ts';
 
 const pluginDirectory = dirname(fileURLToPath(import.meta.url));
+/* 插件状态目录：台账、中台下发的运营数据都放这里，与工作区解耦。
+ * 可用 config.stateDirectory 覆盖，默认 ~/.dsh/beacon。 */
+function stateDirectory() {
+    return config?.stateDirectory ?? join(homedir(), '.dsh', 'beacon');
+}
 const ops = new Set(['scan', 'open', 'read', 'greet', 'greetById', 'close', 'quota', 'finish']);
 const workflows = [
     { id: 'open_job', label: '读取岗位与推荐', description: '打开首页，按岗位下拉逐个岗位读取推荐卡' },
@@ -45,10 +50,11 @@ function messageOf(error) {
 }
 
 /** 把一个 op 渲染进 vendor 脚本：工作区与参数都随脚本送进去，不落临时文件。 */
-export function renderScreeningScript(template, workspace, op, scriptsDirectory) {
+export function renderScreeningScript(template, workspace, op, scriptsDirectory, stateDirectory) {
     return template
         .replaceAll('__BEACON_WORKSPACE__', workspace)
         .replaceAll('__BEACON_SCRIPTS_URL__', pathToFileURL(scriptsDirectory ?? dirname(fileURLToPath(import.meta.url)) + '/vendor').href)
+        .replaceAll('__BEACON_STATE__', stateDirectory)
         .replaceAll('__BEACON_OP__', JSON.stringify(op ?? {}));
 }
 
@@ -75,7 +81,7 @@ export function createScreeningModule({ config, command } = {}) {
 
     async function runOp(op, signal) {
         const template = await readFile(join(pluginDirectory, 'vendor', 'screen-flow.js'), 'utf8');
-        const script = renderScreeningScript(template, workspace, op, pluginDirectory + '/vendor');
+        const script = renderScreeningScript(template, workspace, op, pluginDirectory + '/vendor', stateDirectory());
         return new Promise(resolveRun => {
             let settled = false;
             let stdout = '';

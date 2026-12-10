@@ -17,13 +17,15 @@ const crypto = await import("node:crypto");
 const ROOT = "__BEACON_WORKSPACE__";
 /* 拟人动作层随插件发布：这里指向插件包的 vendor 目录 */
 const SCRIPTS = "__BEACON_SCRIPTS_URL__";
+/* 插件状态目录：台账放这里，由插件统一托管 */
+const STATE = "__BEACON_STATE__";
 const { humanClick, humanDelay } = await import(`${SCRIPTS}/human.js`);
 
 const cfg = __BEACON_OP__;
 const OP = cfg.op;
 const DATA = `${ROOT}/data/chat`;
 const spaceFile = `${DATA}/space.json`;
-const ledgerFile = `${DATA}/ledger.json`;
+const ledgerFile = `${STATE}/ledger/liepin_chat_followup.json`;
 const IM_URL = "https://h.liepin.com/im/showmsgnewpage";
 const JOBS_FILE = `${ROOT}/data/chat/jobs.json`;
 const TEMPLATES_FILE = `${ROOT}/data/chat/reply-templates.json`;
@@ -101,6 +103,7 @@ async function loadLedger() {
   catch { return { updatedAt: null, people: {} }; }
 }
 async function saveLedger(ledger) {
+  await fs.mkdir(`${STATE}/ledger`, { recursive: true });
   ledger.updatedAt = new Date().toISOString();
   await fs.writeFile(ledgerFile, JSON.stringify(ledger, null, 2), "utf8");
 }

@@ -15,6 +15,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { egoLaunchEnv } from './ego.ts';
 
 const pluginDirectory = dirname(fileURLToPath(import.meta.url));
+/* 插件状态目录：台账、中台下发的运营数据都放这里，与工作区解耦。
+ * 可用 config.stateDirectory 覆盖，默认 ~/.dsh/beacon。 */
+function stateDirectory() {
+    return config?.stateDirectory ?? join(homedir(), '.dsh', 'beacon');
+}
 const ops = new Set(['filter', 'list', 'open', 'read', 'send', 'request', 'saveResume', 'phone', 'finish']);
 const workflows = [
     { id: 'open_im', label: '打开沟通页', description: '打开 h.liepin.com/im/showmsgnewpage，判风控' },
@@ -46,10 +51,11 @@ function messageOf(error) {
     return String(error?.message ?? error);
 }
 
-export function renderChatScript(template, workspace, op, scriptsDirectory) {
+export function renderChatScript(template, workspace, op, scriptsDirectory, stateDirectory) {
     return template
         .replaceAll('__BEACON_WORKSPACE__', workspace)
         .replaceAll('__BEACON_SCRIPTS_URL__', pathToFileURL(scriptsDirectory ?? dirname(fileURLToPath(import.meta.url)) + '/vendor').href)
+        .replaceAll('__BEACON_STATE__', stateDirectory)
         .replaceAll('__BEACON_OP__', JSON.stringify(op ?? {}));
 }
 
@@ -76,7 +82,7 @@ export function createChatModule({ config, command } = {}) {
 
     async function runOp(op, signal) {
         const template = await readFile(join(pluginDirectory, 'vendor', 'chat-flow.js'), 'utf8');
-        const script = renderChatScript(template, workspace, op, pluginDirectory + '/vendor');
+        const script = renderChatScript(template, workspace, op, pluginDirectory + '/vendor', stateDirectory());
         return new Promise(resolveRun => {
             let settled = false;
             let stdout = '';

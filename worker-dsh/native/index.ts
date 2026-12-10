@@ -17,6 +17,7 @@ import { ModuleRegistry, parseTaskTypeRef, sessionInstruction } from './registry
 import { createProfileProbe } from './profile-probe.ts';
 import { createEgoProbe, probeEgoEnvironment } from './environment.ts';
 import { openCredentialStore, validToken } from './credential-store.ts';
+import { ledgerFile, migrateLedger, readLedgerSummary } from './ledger.ts';
 import { openTaskBindings, validProfile } from './task-bindings.ts';
 import { readPostingDecision, readPostingQueue, readPostingScripts } from './posting-scripts.ts';
 import { defaultSessionDirectory, readSessionSettings, sessionDirectory, sessionPlan, type SessionSettings } from './session-plan.ts';
@@ -103,6 +104,8 @@ interface Config {
   taskProfilesFile?: string;
   /** 面板里填的中台令牌存哪；默认 `<home>/.dsh/beacon/credential.json`。 */
   credentialFile?: string;
+  /** 插件状态目录（台账、中台下发的数据）；默认 `<home>/.dsh/beacon`。 */
+  stateDirectory?: string;
 }
 
 const textOutput = { schema: { type: 'string' as const }, render: (_args: unknown, value: string) => [{ type: 'text' as const, text: value }] };
@@ -252,15 +255,18 @@ export function apply(ctx: DshHost, config: Config) {
   const posting = readPostingConfig(config.posting, command);
   let wake = () => {};
   // Composition root: every task module registers here. Adding a task type is one entry.
+  /* 插件状态目录：台账与中台下发的数据都放这里 */
+  const stateDirectory = config.stateDirectory ?? join(homedir(), '.dsh', 'beacon');
+  const ledgerDirectory = join(stateDirectory, 'ledger');
   const screening = {
     workspace: (typeof config.screening?.workspace === 'string' && config.screening.workspace.trim())
       || posting?.workspace || defaultScreeningWorkspace(),
-    timeoutMs: config.screening?.timeoutMs,
+    timeoutMs: config.screening?.timeoutMs, stateDirectory,
   };
   const chat = {
     workspace: (typeof config.chat?.workspace === 'string' && config.chat.workspace.trim())
       || screening.workspace || defaultChatWorkspace(),
-    timeoutMs: config.chat?.timeoutMs,
+    timeoutMs: config.chat?.timeoutMs, stateDirectory,
   };
   const taskModels: Record<string, { provider: string; model: string }> = {};
   for (const [taskType, ref] of Object.entries(config.taskModels ?? {})) {
@@ -269,6 +275,15 @@ export function apply(ctx: DshHost, config: Config) {
     taskModels[taskType] = parsed;
   }
   // Composition root: every task module registers here. Adding a task type is one entry.
+  /* 台账迁移：工作区旧文件只作来源，之后以插件目录为准。失败不影响启动。 */
+  for (const [taskType, legacy] of [
+    ['liepin_chat_followup', join(screening.workspace, 'data', 'chat', 'ledger.json')],
+    ['liepin_screening', join(screening.workspace, 'data', 'screening', 'ledger.json')],
+  ] as const) {
+    void migrateLedger(ledgerDirectory, taskType, legacy).catch(error =>
+      log('ledger_migrate_failed', { task: taskType, reason: String((error as Error)?.message ?? error) }));
+  }
+
   const modules = new ModuleRegistry().register(createPostingModule({ config: posting }))
     .register(createScreeningModule({ config: screening, command }))
     .register(createChatModule({ config: chat, command }));
@@ -311,8 +326,13 @@ export function apply(ctx: DshHost, config: Config) {
     onIdle(taskRan) { if (taskRan) wake(); } });
   /* 环境与 profile 的刷新：ego 探测成功后顺带探一次 profile，
    * 这样面板打开就能看到「装没装 + 有几个 profile」。失败不覆盖已有成功结果。 */
+  const refreshLedgers = async () => {
+    view.ledgers = await Promise.all(['liepin_chat_followup', 'liepin_screening'].map(
+      taskType => readLedgerSummary(ledgerFile(ledgerDirectory, taskType))));
+  };
   const refreshEnvironment = async (force = false) => {
     try {
+      await refreshLedgers();
       const ego = await probeEgo(force);
       view.ego = ego;
       if (!ego.found) { view.profiles = { count: 0, ids: [], at: Date.now(), cached: false, error: ego.error }; return ego; }
@@ -338,10 +358,12 @@ export function apply(ctx: DshHost, config: Config) {
     browser: NativePresence['browser'];
     ego: Awaited<ReturnType<typeof probeEgo>> | { found: false; path: ''; checkedAt: string; cached: false; tried: string[]; error?: string };
     profiles: { count: number; ids: string[]; at: number | null; cached: boolean; error?: string } | null;
+    ledgers: Awaited<ReturnType<typeof readLedgerSummary>>[];
   } = {
     browser: 'offline',
     ego: { found: false, path: '', checkedAt: '', cached: false, tried: [], error: '尚未检测' },
     profiles: null,
+    ledgers: [],
   };
   // The panel is a read-only status board: what this device registered, and the
   // tasks the center handed it. Nothing here claims or steers execution.
@@ -354,6 +376,7 @@ export function apply(ctx: DshHost, config: Config) {
     ego: view.ego,
     profiles: view.profiles,
     token: { source: tokenSource(), saved: credentialStore.saved(endpoint.href) },
+    ledgers: view.ledgers,
     accounts: accountIds,
     maxConcurrency,
     ready: supported.some(type => type.ready),

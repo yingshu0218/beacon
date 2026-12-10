@@ -53,13 +53,13 @@ installer=$(curl -fsS https://test.fpigeon.fun/downloads/beacon-dsh/install.sh) 
 ```sh
 npm run dsh:build
 '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh' \
-  plugin --profile desktop add "$PWD/worker-dsh/dist/beacon-dsh-plugin-1.26.0.tgz"
+  plugin --profile desktop add "$PWD/worker-dsh/dist/beacon-dsh-plugin-1.27.0.tgz"
 ```
 
 Windows 上安装 Windows 版 Ego Browser，并使用当前 DSH 安装提供的 `dsh` 命令。可使用从源码构建并复制到 Windows 的安装包，也可在本机运行 `npm run dsh:build` 后安装。以下 PowerShell 命令从仓库根目录运行，`desktop` 换为实际使用的 Profile。
 
 ```powershell
-$beaconBundle = (Resolve-Path .\worker-dsh\dist\beacon-dsh-plugin-1.26.0.tgz).Path
+$beaconBundle = (Resolve-Path .\worker-dsh\dist\beacon-dsh-plugin-1.27.0.tgz).Path
 dsh plugin --profile desktop add $beaconBundle
 ```
 
@@ -93,7 +93,7 @@ dsh plugin --profile desktop add $beaconBundle
 
 ```sh
 npm run dsh:build
-node worker-dsh/sign-package.ts https://example.org/downloads/beacon-dsh-plugin-1.26.0.tgz 1.22.0
+node worker-dsh/sign-package.ts https://example.org/downloads/beacon-dsh-plugin-1.27.0.tgz 1.22.0
 ```
 
 替换示例网址和最低兼容版本。将同一份 tgz 放到可直接下载的 HTTPS 地址，再到工作台「执行器」上传生成的 `.tgz.json`。设备每五分钟检查一次，空闲时安装，安装失败会尝试重新安装原包。请保留原始 tgz 和 DSH Profile 中的本地文件依赖。安装完成后按插件提示重启 DSH，在工作台确认设备回报的版本。Windows 默认调用 `dsh.exe`，可通过 `BEACON_DSH_CLI` 提供 CLI 可执行文件的绝对路径。配置 `updatePolicy: manual` 可跳过普通自动升级，低于最低版本的设备仍须更新。
