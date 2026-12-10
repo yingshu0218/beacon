@@ -65,6 +65,17 @@ dsh plugin --profile desktop add $beaconBundle
 
 插件不限定 DSH 版本，Host 须支持 Bundle 和原生任务会话。安装依赖需要可访问的包仓库或已有依赖缓存。Windows 默认使用 `%USERPROFILE%\.local\share\ego\active_version_dir\ego-browser.exe`，自定义安装可通过 `egoCommand` 填写实际的绝对路径。
 
+插件面板的「本机环境」卡片会自检 ego：装没装、解析到的路径、版本与运行时（chromium/node），
+并列出本机可用的 Ego Profile 数量与名称；找不到时给出已尝试的候选位置。
+中台令牌可以直接在面板里填写（存在 `~/.dsh/beacon/credential.json`，权限 0600），
+优先级为 面板 > 环境变量 > 自动注册。
+
+运营数据（聊天话术、职位映射、上架队列）由中台下发：工作台用 `beacon_put_content` 写入，
+执行器用 `beacon_content_list` / `beacon_content_get` 按版本与 sha256 增量拉取，
+缓存在 `~/.dsh/beacon/content/`，脚本直接读本地文件。台账由插件托管在
+`~/.dsh/beacon/ledger/<任务类型>.json`，首次运行会从工作区旧文件迁移一次。
+`node worker-dsh/verify-content.mjs` 可以端到端验证这条链路。
+
 安装包自带 DSH Bundle。在 `~/.dsh/profiles/desktop/cordis.patch.yml` 现有列表末尾添加配置，覆盖 Bundle 插入的插件条目。
 
 ```yaml
