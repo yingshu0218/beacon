@@ -29,7 +29,7 @@ export interface NativeCenter {
   complete(task: Claim, result: Completion, signal: AbortSignal): Promise<void>;
 }
 export type SessionDriver = (task: Claim, module: BeaconModule,
-  execute: (signal: AbortSignal) => Promise<Completion>, signal: AbortSignal) => Promise<Completion>;
+  execute: (signal: AbortSignal, args?: unknown) => Promise<Completion>, signal: AbortSignal) => Promise<Completion>;
 type TakeResult = { status: 'started'; task_id: string } | { status: 'busy' | 'empty' | 'browser_offline' | 'unavailable' };
 type ClaimResult = { task: Claim; profiles: string[] } | { status: 'empty' | 'browser_offline' | 'busy' };
 export interface LocalAccount { profile: string; entry?: string }
@@ -139,9 +139,9 @@ export class BeaconRunner {
     return this.scripts.get(taskId) ?? null;
   }
 
-  /** Which Profile a claim runs in: local task binding, account binding, then default. */
+  /** Which Profile a claim runs in: account binding, local task binding, then default. */
   private boundProfile(task: Claim, local?: LocalAccount) {
-    return this.options.taskProfile?.(task.task_type_id) ?? local?.profile ?? this.options.defaultProfile;
+    return local?.profile ?? this.options.taskProfile?.(task.task_type_id) ?? this.options.defaultProfile;
   }
 
   /** Keeps the received script so the local panel can show it without asking the center again. */
@@ -253,7 +253,7 @@ export class BeaconRunner {
         renewing = renew();
         const bound = this.boundProfile(task, local);
         const unavailable = Boolean(bound && !profiles.includes(bound))
-          || (task.definition.executor_configured === true && Boolean(task.account) && !local && !this.options.taskProfile?.(task.id));
+          || (task.definition.executor_configured === true && Boolean(task.account) && !local);
         const module = this.modules.route(task, this.options.taskTypes);
         if (!module) {
           // Locked claim with no registered implementation: report it without touching the browser.
@@ -264,8 +264,8 @@ export class BeaconRunner {
           outcome = { outcome: 'waiting_human', wait_reason: 'BROWSER_UNAVAILABLE' };
         } else {
           const entryUrl = local?.entry ?? this.options.liepinEntryUrl;
-          outcome = await this.driver(task, module, toolSignal => module.run({
-            task, browser: this.browser, center: this.observe(record), signal: AbortSignal.any([signal, toolSignal]),
+          outcome = await this.driver(task, module, (toolSignal, args) => module.run({
+            task, browser: this.browser, center: this.observe(record), signal: AbortSignal.any([signal, toolSignal]), args,
             profiles, profile: bound, local, defaultProfile: this.options.defaultProfile, entryUrl,
           }), signal);
         }
@@ -274,7 +274,10 @@ export class BeaconRunner {
         if (authFailure(error)) { log('auth', { task: task.id }); lease.abort(); }
         if (signal.aborted) return;
         log('run_error', { task: task.id, status: Number((error as { status?: number } | undefined)?.status ?? 0) });
-        outcome = executorFailure('DSH 未能完成本次核对');
+        /* 模块自己判定过的失败原因优先（例如模型额度不可用、动作没做完），
+         * 没有就退回到通用文案。 */
+        const detail = (error as { beaconError?: { code: string; message: string; retryable: boolean } })?.beaconError;
+        outcome = detail ? { outcome: 'failed', error: { ...detail } } : executorFailure('DSH 未完成本单任务');
       }
       if (outcome.outcome !== 'succeeded') {
         const reason = outcome.outcome === 'waiting_human' ? outcome.wait_reason : outcome.error.code;

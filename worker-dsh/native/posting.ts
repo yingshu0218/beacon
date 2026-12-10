@@ -1,8 +1,9 @@
+import { assertRunnableCommand, egoLaunchEnv, resolveEgoCommand } from './ego.ts';
 /* 诚猎通岗位上架 · 本机任务模块
  *
  * Beacon 的中台只定义「发布一个岗位」这件业务：目标单位、输入、结果和阶段名。
  * 这台机器负责的是：读本机批次配置，挑出下一个未确认的岗位，把单岗参数交给
- * runner/publish-job.js，并把脚本写进事件文件的真实阶段转成 beacon_step。
+ * vendor/publish-flow.js（随插件发布），并把脚本写进事件文件的真实阶段转成 beacon_step。
  *
  * 安全边界：
  *  - 未在本机显式设置 submit: true 时不驱动浏览器，直接转人工；
@@ -12,7 +13,9 @@
  */
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { readFile, stat, writeFile, mkdir } from 'node:fs/promises';
-import { isAbsolute, join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Completion } from '../../task-center/model.ts';
 import { authFailure, executorFailure, lostLease } from './errors.ts';
@@ -32,16 +35,20 @@ const maxTimeoutMs = 30 * 60_000;
 const pngLimit = 8 * 1024 * 1024;
 
 export interface PostingConfig {
-  /** Absolute workspace root that holds `runner/` and `data/`. */
+  /** Absolute workspace root：只用来放运行时产物（截图、台账、journal）和当 ego 的 cwd。 */
   workspace: string;
-  /** Absolute single-job queue file the script reads by index. */
+  /** 插件自己管理的输入目录：待发岗位、批次信息。默认 ~/.dsh/beacon/posting。 */
+  stateDir: string;
+  /** 岗位来源之一（另一路是中台任务参数）。 */
   queueFile: string;
-  /** Absolute batch file: journal, run key, total and position → index map. */
+  /** 批次信息（journal、runKey、position 映射）。 */
   batchFile: string;
   /** Absolute Ego CLI used to run the script, so no PATH lookup decides it. */
   command: string;
   /** Real submission requires an explicit local opt-in. */
   submit: boolean;
+  /** 只填表、截图、不点发布；用来验证链路而不真的挂岗位。 */
+  dryRun: boolean;
   timeoutMs: number;
   pollMs: number;
 }
@@ -68,6 +75,8 @@ interface LastRun {
   ok?: boolean;
   code?: string;
   durationMs?: number;
+  /** 执行脚本逐步耗时，用于上报中台 */
+  steps?: { name?: string; ms?: number; ok?: boolean }[];
   result?: {
     ok?: boolean;
     code?: string;
@@ -75,7 +84,31 @@ interface LastRun {
     toast?: string;
     cfg?: { id?: string; title?: string };
     screenshots?: { post?: string; fail?: string; pre?: string };
+    /** 平台表单回读到的实际值 */
+    readback?: Record<string, unknown> | null;
   };
+}
+
+const pluginDirectory = dirname(fileURLToPath(import.meta.url));
+
+/** 插件包内的执行脚本路径（vendor/ 与编译产物同级） */
+export function bundledScript(name: string) {
+  return join(pluginDirectory, 'vendor', name);
+}
+
+/**
+ * 把包内脚本的占位符换成这台机器的真实路径。
+ * 工作区只放数据，代码随插件走，所以脚本里不允许出现任何写死的绝对路径。
+ */
+export function renderPostingScript(template: string, target: {
+  workspace: string; scriptsDirectory: string; spec?: unknown;
+}) {
+  const rendered = template
+    .replaceAll('"__BEACON_WORKSPACE__"', () => JSON.stringify(target.workspace))
+    .replaceAll('__BEACON_SCRIPTS_URL__', pathToFileURL(target.scriptsDirectory).href);
+  /* 岗位随脚本一起送进去：工作区不用再落 publish.json，
+   * 也避免「脚本读到的文件被别的进程改掉」。 */
+  return rendered.replaceAll('__BEACON_SPEC__', JSON.stringify(target.spec ?? null));
 }
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
@@ -99,23 +132,32 @@ export function readPostingConfig(value: unknown, egoCommand: string): PostingCo
   if (typeof row.workspace !== 'string' || !isAbsolute(row.workspace) || !row.workspace.trim())
     throw new Error('Beacon 上架任务的工作区必须是绝对路径');
   const workspace = row.workspace;
+  /* 输入归插件管：待发岗位与批次默认放在插件状态目录，工作区只留产物 */
+  const stateDir = typeof row.stateDir === 'string' && row.stateDir.trim()
+    ? pathIn(workspace, String(row.stateDir).trim())
+    : join(homedir(), '.dsh', 'beacon', 'posting');
   const queueFile = typeof row.queueFile === 'string' && row.queueFile.trim()
-    ? pathIn(workspace, row.queueFile.trim()) : join(workspace, 'data', 'tasks', 'publish-queue.json');
+    ? pathIn(stateDir, row.queueFile.trim()) : join(stateDir, 'queue.json');
   const batchFile = typeof row.batchFile === 'string' && row.batchFile.trim()
-    ? pathIn(workspace, row.batchFile.trim()) : join(workspace, '.dsh', 'beacon-posting', 'b2.json');
+    ? pathIn(stateDir, row.batchFile.trim()) : join(stateDir, 'batch.json');
   if (!queueFile.endsWith('.json')) throw new Error('Beacon 上架任务的队列文件必须是 .json');
   if (!batchFile.endsWith('.json')) throw new Error('Beacon 上架任务的批次文件必须是 .json');
-  const command = row.command === undefined ? egoCommand : row.command;
-  if (typeof command !== 'string' || !isAbsolute(command)) throw new Error('Beacon 上架任务的 Ego 命令必须是绝对路径');
+  // 与插件主配置同一条解析规则：绝对路径 / ~ / PATH 命令名
+  const command = row.command === undefined
+    ? egoCommand
+    : assertRunnableCommand(resolveEgoCommand(String(row.command)));
   const submit = row.submit ?? false;
   if (typeof submit !== 'boolean') throw new Error('Beacon 上架任务的 submit 必须是布尔值');
+  const dryRun = row.dryRun ?? false;
+  if (typeof dryRun !== 'boolean') throw new Error('Beacon 上架任务的 dryRun 必须是布尔值');
   const timeoutMs = row.timeoutMs ?? 900_000;
   if (!Number.isSafeInteger(timeoutMs) || (timeoutMs as number) < 60_000 || (timeoutMs as number) > maxTimeoutMs)
     throw new Error('Beacon 上架任务的超时必须在 60 秒到 30 分钟之间');
   const pollMs = row.pollMs ?? 1_000;
   if (!Number.isSafeInteger(pollMs) || (pollMs as number) < 1 || (pollMs as number) > 10_000)
     throw new Error('Beacon 上架任务的轮询间隔必须是 1 到 10000 毫秒');
-  return { workspace, queueFile, batchFile, command, submit, timeoutMs: timeoutMs as number, pollMs: pollMs as number };
+  return { workspace, stateDir, queueFile, batchFile, command, submit, dryRun,
+    timeoutMs: timeoutMs as number, pollMs: pollMs as number };
 }
 
 /** Reads the local batch descriptor. It stays on this machine; Beacon never sees it. */
@@ -209,9 +251,6 @@ export async function readQueueJob(file: string, index: number): Promise<QueueJo
   return { id: row.id, title: row.title };
 }
 
-const launchEnv = () => Object.fromEntries(['HOME', 'USER', 'LOGNAME', 'SHELL', 'PATH', 'TMPDIR', 'XDG_RUNTIME_DIR']
-  .map(name => [name, process.env[name]]));
-
 async function statOrUndefined(file: string) {
   try {
     return await stat(file);
@@ -237,6 +276,20 @@ export function createPostingModule({ config }: PostingModuleOptions = {}): Beac
         + '按工具返回的真实结果用中文简短汇报。',
       // One job takes 38–169 seconds on the platform plus navigation and evidence upload.
       timeoutMs: 900_000,
+    },
+    /* 面板展示用：这几步是执行顺序，下面几条是表单里遇到不一致时的判断规则。
+     * 规则和执行脚本一一对应，改脚本要同步改这里。 */
+    panel: {
+      workflow: postingWorkflow.map(step => ({ ...step })),
+      logic: [
+        { title: '企业名', detail: '按关键词搜企业下拉 → 归一化比对（抹掉全半角括号、连字符/一字线、空格、标点）→ 相似度 ≥0.6 采用平台已有企业，否则新增' },
+        { title: '职位类目', detail: '先找完全等于给定类目的项 → 找不到就取关键词结果里带「经理」的，其次「主管」→ 仍不中就按职位名二元组逐个换关键词重试' },
+        { title: '薪资', detail: '平台是固定档位（1k–30k 每 1k、35k–100k 每 5k、110k–500k 每 10k）；先就近换算成档位值，再在虚拟列表里滚到它，差值记进台账' },
+        { title: '城市', detail: '点开省份下拉 → 选省份 → 选「全<市>」→ 回读表单项文本确认' },
+        { title: '职位描述', detail: '只填「工作职责 + 任职要求」，客户名替换为「公司」，寻访说明与公司简介不进平台' },
+        { title: '风控', detail: '进入发布页先扫验证码/账号异常文案，命中即停并上报 risk_control，不再往下填' },
+        { title: '提交', detail: '协议勾选后点「发布职位」，看到「职位已提交」才算完成；没有明确提示时标结果不确定，交人工核对' },
+      ],
     },
     ready(version: number, context: ReadyContext) {
       // 未放行真实提交的设备不上报就绪：中台派不到本机，也就不会有人误点发布。
@@ -279,6 +332,54 @@ function tail(text: string, max = 200) {
   return line.slice(0, max);
 }
 
+/** 一条纯文本摘要：中台列表里直接显示，不用解析 JSON */
+export function plainSummary(job: QueueJob, last: LastRun): string {
+  const readback = (last.result?.readback ?? {}) as Record<string, unknown>;
+  const pick = (key: string) => {
+    const value = readback[key];
+    if (value === undefined || value === null || value === '') return '';
+    return String(value).replace(/^[^ ]+\s+/, '').trim();
+  };
+  const parts = [
+    job.title,
+    pick('company'),
+    pick('city'),
+    pick('salary'),
+    pick('years'),
+  ].filter(Boolean);
+  const code = String(last.code ?? '');
+  const tail = code === 'SUBMITTED' || code === 'OK' ? '已提交，等待平台审核'
+    : code === 'DRY_RUN_OK' ? '试运行：已填表核对，未提交'
+    : `未完成（${code || 'FAILED'}）`;
+  return `${parts.join(' · ')}｜${tail}`;
+}
+
+/** 中台任务参数里的批次：journal/runKey/total/position→index */
+function batchFromParams(value: Record<string, unknown>, params: Record<string, unknown>): PostingBatch {
+  const journal = String(value.journal ?? '');
+  const runKey = String(value.runKey ?? '');
+  if (!isAbsolute(journal) || !journal.endsWith('.jsonl')) throw new Error('中台批次的 journal 必须是绝对路径的 .jsonl');
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(runKey)) throw new Error('中台批次的 runKey 必须是 UUID');
+  const total = Number(value.total ?? (Array.isArray(params.jobs) ? params.jobs.length : 1));
+  if (!Number.isSafeInteger(total) || total < 1) throw new Error('中台批次的总数无效');
+  const completedBefore = Number(value.completedBefore ?? 0);
+  const positions = value.positions && typeof value.positions === 'object'
+    ? value.positions as Record<number, number>
+    : Object.fromEntries(Array.from({ length: total }, (_, i) => [i + 1 + completedBefore, i]));
+  return { journal, runKey, total, positions, completedBefore };
+}
+
+/** 中台下发的岗位：字段与本地队列一致，缺关键字段直接失败 */
+function inlineJob(value: unknown, index: number): QueueJob {
+  if (!value || typeof value !== 'object') throw new Error('中台岗位 ' + (index + 1) + ' 不是对象');
+  const row = value as Record<string, unknown>;
+  const text = (key: string) => typeof row[key] === 'string' ? row[key] as string : '';
+  const id = text('id') || text('job_id');
+  const title = text('title');
+  if (!id || !title) throw new Error('中台岗位缺少 id/title');
+  return { ...(row as unknown as QueueJob), id, title };
+}
+
 export async function runPosting({ task, center, signal }: ModuleRunContext, config: PostingConfig): Promise<Completion> {
   if (!config.submit) return { outcome: 'waiting_human', wait_reason: 'POSTING_NOT_ARMED' };
   const taskId = task.id;
@@ -306,8 +407,15 @@ export async function runPosting({ task, center, signal }: ModuleRunContext, con
   };
 
   try {
-    await begin('prepare_batch', '正在核对本机批次与下一个岗位');
-    const batch = await readPostingBatch(config.batchFile);
+    await begin('prepare_batch', '正在核对批次与下一个岗位');
+    /* 输入优先来自中台：任务参数里带了岗位就完全不需要本地文件。
+     * 只有中台没带（手工排障）才退回插件状态目录下的 queue.json / batch.json。 */
+    const params = (task.params && typeof task.params === 'object' ? task.params : {}) as Record<string, unknown>;
+    const inlineJobs = Array.isArray(params.jobs) ? params.jobs as Record<string, unknown>[]
+      : params.job && typeof params.job === 'object' ? [params.job as Record<string, unknown>] : undefined;
+    const inlineBatch = params.batch && typeof params.batch === 'object' ? params.batch as Record<string, unknown> : undefined;
+
+    const batch = inlineBatch ? batchFromParams(inlineBatch, params) : await readPostingBatch(config.batchFile);
     const events = await readPostingEvents(batch.journal);
     const next = nextPostingPosition(batch, events);
     if (next === undefined) {
@@ -316,16 +424,18 @@ export async function runPosting({ task, center, signal }: ModuleRunContext, con
     }
     position = next;
     const index = batch.positions[position]!;
-    job = await readQueueJob(config.queueFile, index);
-    const spec = {
-      dryRun: false,
-      queueFile: config.queueFile,
-      index,
-      beacon: { journal: batch.journal, runKey: batch.runKey, position, total: batch.total },
-    };
-    await mkdir(join(config.workspace, 'data', 'tasks'), { recursive: true });
-    await writeFile(join(config.workspace, 'data', 'tasks', 'publish.json'), JSON.stringify(spec, null, 2) + '\n', 'utf8');
-    const script = await readFile(join(config.workspace, 'runner', 'publish-job.js'), 'utf8');
+    job = inlineJobs ? inlineJob(inlineJobs[index] ?? inlineJobs[0], index) : await readQueueJob(config.queueFile, index);
+
+    /* 岗位直接随脚本注入，不再往工作区落 publish.json：
+     * 工作区只留运行时产物（截图、台账）。 */
+    const spec = { dryRun: config.dryRun, job, index, source: inlineJobs ? 'center' : 'local',
+      beacon: { journal: batch.journal, runKey: batch.runKey, position, total: batch.total } };
+    const scriptFile = bundledScript('publish-flow.js');
+    const script = renderPostingScript(await readFile(scriptFile, 'utf8'), {
+      workspace: config.workspace,
+      scriptsDirectory: dirname(scriptFile),
+      spec,
+    });
     const lastRunFile = join(config.workspace, 'data', 'runs', 'publish-last.json');
     const before = await statOrUndefined(lastRunFile);
     const seen = new Set(events.map(event => event.seq));
@@ -350,7 +460,7 @@ export async function runPosting({ task, center, signal }: ModuleRunContext, con
       timer.unref();
     };
     const abort = () => { kill(); };
-    child = spawn(config.command, ['nodejs'], { cwd: config.workspace, env: launchEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
+    child = spawn(config.command, ['nodejs'], { cwd: config.workspace, env: egoLaunchEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
     child.stdout.on('data', (chunk: Buffer) => { stdout = cap(stdout, chunk); });
     child.stderr.on('data', (chunk: Buffer) => { stderr = cap(stderr, chunk); });
     child.on('error', error => { stderr = cap(stderr, Buffer.from(messageOf(error))); settle({ code: null, timedOut: false, aborted: signal.aborted, failedToStart: true }); });
@@ -416,10 +526,21 @@ export async function runPosting({ task, center, signal }: ModuleRunContext, con
       await begin('return_evidence', '正在留存提交回执');
       const artifact = await uploadEvidence(center, task, signal, last.result?.screenshots?.post ?? last.result?.screenshots?.pre);
       await end('completed', artifact ? '提交回执截图已上传' : '平台回执已记录，未取得截图');
+      /* 产物本身留工作区（截图/台账），但结论要上报中台：
+       * 发了什么岗位、花了多久、每步耗时、平台回读值、以及为对齐平台做过的调整。 */
+      const summary = plainSummary(job!, last);
       return { outcome: 'succeeded', result: {
         posted: true,
+        summary,
         position,
         job_id: last.result?.cfg?.id ?? job!.id,
+        job_title: job!.title,
+        duration_ms: last.durationMs ?? null,
+        steps: Array.isArray(last.steps)
+          ? last.steps.map((step: { name?: string; ms?: number; ok?: boolean }) =>
+              ({ name: step.name, ms: step.ms, ok: step.ok }))
+          : [],
+        readback: last.result?.readback ?? null,
         ...(artifact ? { screenshot_artifact_id: artifact } : {}),
         completed_count: 1,
         completed_unit: '个岗位',

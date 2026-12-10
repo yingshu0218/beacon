@@ -40,9 +40,9 @@ npm run demo
 
 服务启动时从 `definitions/task-types/` 和 `definitions/sites/` 载入 JSON 定义。修改任务定义时递增版本，已创建的任务始终使用创建时锁定的版本。请求和响应示例见[执行器与入口接口](docs/spec/03-executor-api.md)。
 
-## Mac DSH 原生插件
+## DSH 原生插件
 
-使用 DeepSeek Harness 桌面版 `0.2.2-rc.5`。在 DSH 中让它通过本机 Shell 执行以下一行命令，或直接在 Mac 终端运行。脚本会下载并校验安装包，再安装到 `desktop` Profile。安装完成后重启 DSH。
+Mac 上可使用已发布的桌面安装脚本。在 DSH 中让它通过本机 Shell 执行以下一行命令，或直接在 Mac 终端运行。脚本会下载并校验安装包，再安装到 `desktop` Profile。安装完成后重启 DSH。
 
 ```sh
 installer=$(curl -fsS https://test.fpigeon.fun/downloads/beacon-dsh/install.sh) && bash -c "$installer"
@@ -53,8 +53,17 @@ installer=$(curl -fsS https://test.fpigeon.fun/downloads/beacon-dsh/install.sh) 
 ```sh
 npm run dsh:build
 '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh' \
-  plugin --profile desktop add "$PWD/worker-dsh/dist/beacon-dsh-plugin-1.5.0.tgz"
+  plugin --profile desktop add "$PWD/worker-dsh/dist/beacon-dsh-plugin-1.23.0.tgz"
 ```
+
+Windows 上安装 Windows 版 Ego Browser，并使用当前 DSH 安装提供的 `dsh` 命令。可使用从源码构建并复制到 Windows 的安装包，也可在本机运行 `npm run dsh:build` 后安装。以下 PowerShell 命令从仓库根目录运行，`desktop` 换为实际使用的 Profile。
+
+```powershell
+$beaconBundle = (Resolve-Path .\worker-dsh\dist\beacon-dsh-plugin-1.23.0.tgz).Path
+dsh plugin --profile desktop add $beaconBundle
+```
+
+插件不限定 DSH 版本，Host 须支持 Bundle 和原生任务会话。安装依赖需要可访问的包仓库或已有依赖缓存。Windows 默认使用 `%USERPROFILE%\.local\share\ego\active_version_dir\ego-browser.exe`，自定义安装可通过 `egoCommand` 填写实际的绝对路径。
 
 安装包自带 DSH Bundle。在 `~/.dsh/profiles/desktop/cordis.patch.yml` 现有列表末尾添加配置，覆盖 Bundle 插入的插件条目。
 
@@ -66,6 +75,8 @@ npm run dsh:build
     credentialRef: 'BEACON_DSH_TOKEN'
 ```
 
+若 DSH 日志出现 `config_endpoint_missing`，请检查当前启动的 Profile 是否加载了上面的配置。
+
 启动 DSH 时通过环境提供 `BEACON_DSH_TOKEN`。令牌在服务端 `BEACON_CLIENTS.workers` 上绑定当前客户与设备并设置 `mcp_kind: "dsh"`。插件沿用该 DSH Profile 的默认业务模型。任务会话使用插件在该会话作用域注册的任务入口工具。
 
 `egoProfileId` 在 DSH 插件本机配置中指定招聘浏览器 Profile。`liepinEntryUrl` 可设置猎聘入口，缺省使用 `https://h.liepin.com/job/showlistpage`。`egoCommand` 可覆盖 Ego Browser 命令的绝对路径。插件连接后登记支持的任务版本和本地配置状态，直接使用已有的 Ego 登录态。
@@ -73,6 +84,19 @@ npm run dsh:build
 任务对话开在哪个工作区由 `sessionDirectory` 决定，默认 `~/Documents/deepseek-harness/beacon-tasks`，与日常会话分开；可用 `sessionDirectories` 按任务类型覆盖（`{ liepin_job_post: '/path/to/工作区' }`），未配置的类型回落到默认目录。面板里每个任务只读显示当前生效目录。
 
 续接由中台决定：只有领取带 `resume_session_id` 时才续接，插件会在续接后把会话标题改成当前任务 ID。`sessionPolicy: fresh` 是本机排障开关：带续接的单不再尝试原会话，直接以 `SESSION_REJECTED` 转人工，等在工作台改用新会话重新派发——中台首轮只接受原会话，插件不能私自换一个。
+
+### 设备审批和签名更新
+
+新安装包的默认服务为 `https://test.fpigeon.fun/api/v1/mcp`。自建服务需在 DSH Profile 的 Beacon 配置指定自己的 `endpoint` 和 `autoEnroll: true`。中台环境变量 `BEACON_ENROLLMENT_CLIENT_ID` 指向接收申请的一个已配置工作台，未设置时申请入口关闭。已有环境凭据优先。管理员在「执行器」核对机器名称和系统后批准。Windows 使用当前用户的服务专属环境变量复用设备身份。Mac 新申请暂只在当前进程保留，长期使用请沿用已有的设备令牌配置。
+
+发布端和中台在环境中配置同一 Ed25519 公钥 PEM `BEACON_RELEASE_PUBLIC_KEY`。构建时会将该公钥打入插件，旧包可以在 DSH 环境中提供公钥。只有签名进程需要 `BEACON_RELEASE_PRIVATE_KEY`。正式发布使用新版本号，在构建前同步插件清单和 MCP 版本号。
+
+```sh
+npm run dsh:build
+node worker-dsh/sign-package.ts https://example.org/downloads/beacon-dsh-plugin-1.23.0.tgz 1.22.0
+```
+
+替换示例网址和最低兼容版本。将同一份 tgz 放到可直接下载的 HTTPS 地址，再到工作台「执行器」上传生成的 `.tgz.json`。设备每五分钟检查一次，空闲时安装，安装失败会尝试重新安装原包。请保留原始 tgz 和 DSH Profile 中的本地文件依赖。安装完成后按插件提示重启 DSH，在工作台确认设备回报的版本。Windows 默认调用 `dsh.exe`，可通过 `BEACON_DSH_CLI` 提供 CLI 可执行文件的绝对路径。配置 `updatePolicy: manual` 可跳过普通自动升级，低于最低版本的设备仍须更新。
 
 ### 任务模块与路由
 

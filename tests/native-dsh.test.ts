@@ -223,7 +223,7 @@ test('非项目执行单按领取账号选本机 Profile，入口也用该账号
   browser.profiles = async () => ['profile-mapped'];
   center.claim = async () => ({ ...task(2), account: { id: 'acc_example', label: '示例账号' } });
   const runner = new BeaconRunner(center, browser, driver, registry(), {
-    defaultProfile: 'profile-default', accountProfiles: { acc_example: { profile: 'profile-mapped', entry: accountEntry } },
+    taskProfile: () => 'profile-other', defaultProfile: 'profile-default', accountProfiles: { acc_example: { profile: 'profile-mapped', entry: accountEntry } },
   });
   assert.deepEqual(await runner.take('manual'), { status: 'started', task_id: 'task_example' });
   await runner.idle();

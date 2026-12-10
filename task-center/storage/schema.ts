@@ -42,6 +42,17 @@ const tables: [string, (t: Knex.CreateTableBuilder) => void][] = [
   ['clients', t => {
     key(t); t.text('name').notNullable(); t.text('domains').notNullable(); t.text('status').notNullable();
   }],
+  ['device_enrollments', t => {
+    key(t); client(t);
+    t.text('name').notNullable();
+    t.text('platform').notNullable();
+    t.text('token_hash').notNullable().unique();
+    t.text('status').notNullable();
+    t.index(['client_id', 'status']);
+  }],
+  ['plugin_releases', t => {
+    client(t); t.primary(['client_id']); t.text('envelope').notNullable();
+  }],
   ['sites', t => {
     key(t); t.integer('max_concurrency_per_account').notNullable().defaultTo(1);
     t.integer('max_tasks_per_hour').notNullable(); t.integer('min_interval_seconds').notNullable(); t.text('notes').notNullable();

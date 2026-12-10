@@ -1,0 +1,24 @@
+/* ego 侧脚本没有 TS 声明，这里只给测试一个最小契约 */
+export const TIMING: Record<string, number | number[]>;
+export function locate(page: unknown, locator: unknown, options?: unknown): Promise<Record<string, unknown>>;
+export function read(page: unknown, locator: unknown, options?: unknown): Promise<Record<string, unknown>>;
+export function evaluate(page: unknown, fn: unknown, arg?: unknown): Promise<Record<string, unknown>>;
+export function click(page: unknown, locator: unknown, options?: unknown): Promise<Record<string, unknown>>;
+export function dblclick(page: unknown, locator: unknown, options?: unknown): Promise<Record<string, unknown>>;
+export function hover(page: unknown, locator: unknown, options?: unknown): Promise<Record<string, unknown>>;
+export function scroll(page: unknown, target?: unknown, options?: unknown): Promise<Record<string, unknown>>;
+export function drag(page: unknown, from: unknown, to: unknown, options?: unknown): Promise<Record<string, unknown>>;
+export function type(page: unknown, locator: unknown, text: string, options?: unknown): Promise<Record<string, unknown>>;
+export function press(page: unknown, keys: string): Promise<Record<string, unknown>>;
+export function upload(page: unknown, locator: unknown, files: unknown): Promise<Record<string, unknown>>;
+export function dialog(page: unknown, action?: string): Promise<Record<string, unknown>>;
+export function screenshot(page: unknown, path: string, options?: unknown): Promise<Record<string, unknown>>;
+export function snapshot(page: unknown): Promise<Record<string, unknown>>;
+export function open(page: unknown, url: string, options?: unknown): Promise<Record<string, unknown>>;
+export function reload(page: unknown, options?: unknown): Promise<Record<string, unknown>>;
+export function waitFor(page: unknown, target: unknown, options?: unknown): Promise<Record<string, unknown>>;
+export function pause(ms?: number | number[]): Promise<Record<string, unknown>>;
+export function openSpace(name: string, options?: unknown): Promise<Record<string, unknown>>;
+export function closeSpace(task: unknown): Promise<Record<string, unknown>>;
+export function tabs(task: unknown): Promise<Record<string, unknown>>;
+export function must(result: unknown): Record<string, unknown>;

@@ -4,7 +4,7 @@ import type { Config, WebUser } from './config.ts';
 import { ApiError, forbidden } from './model.ts';
 
 declare module 'fastify' {
-  interface FastifyContextConfig { webSessionEndpoint?: boolean }
+  interface FastifyContextConfig { enrollmentEndpoint?: boolean; webSessionEndpoint?: boolean }
 }
 
 const cookieName = '__Host-beacon_session';
@@ -93,6 +93,7 @@ export function registerWebAuth(app: FastifyInstance, config: Config, clock: () 
   }
 
   app.addHook('onRequest', async (req, reply) => {
+    if (req.routeOptions.config.enrollmentEndpoint) return;
     if (req.routeOptions.config.webSessionEndpoint) {
       reply.header('Cache-Control', 'no-store');
       if (req.method !== 'GET' && req.method !== 'HEAD') requireSameOrigin(req);

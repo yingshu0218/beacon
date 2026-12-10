@@ -92,3 +92,12 @@ test('任务会话指令以中台锁定定义为准，缺省时回落到模块�
   const withoutInstructions = { ...base, definition: { ...base.definition, instructions: '   ' } };
   assert.equal(sessionInstruction(withoutInstructions, module), module.session.instruction('task_x'));
 });
+
+test('任务单独绑定后只更新该任务的能力，取消绑定后撤销就绪', () => {
+  const registry = new ModuleRegistry().register(liepinModule);
+  let selected: string | undefined = 'local';
+  const context = { accounts: [], entryUrl: ready.entryUrl, taskProfile: (id: string) => id === liepinModule.id ? selected : undefined };
+  assert.equal(registry.supported(context).find(row => row.version === 3)?.ready, true);
+  selected = undefined;
+  assert.equal(registry.supported(context).find(row => row.version === 3)?.ready, false);
+});

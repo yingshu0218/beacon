@@ -17,7 +17,12 @@ const workspaceRun = (dir: string) => join(dir, 'data', 'runs', 'publish-last.js
 const fakeEgo = `#!/usr/bin/env node
 const fs = require('node:fs');
 const scenario = JSON.parse(fs.readFileSync('data/fake.json', 'utf8'));
-const spec = JSON.parse(fs.readFileSync('data/tasks/publish.json', 'utf8'));
+let stdin = '';
+process.stdin.on('data', (chunk) => { stdin += chunk; });
+process.stdin.on('end', () => {
+const line = stdin.split('\\n').find((row) => row.startsWith('const injectedSpec = '));
+if (!line) { process.exit(3); }
+const spec = JSON.parse(line.replace('const injectedSpec = ', '').replace(/;\\s*$/, ''));
 const journal = spec.beacon.journal;
 const rows = fs.existsSync(journal) ? fs.readFileSync(journal, 'utf8').split('\\n').filter(Boolean) : [];
 let seq = rows.length;
@@ -29,11 +34,13 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       total: spec.beacon.total, event, occurred_at: new Date().toISOString() }) + '\\n');
     await sleep(scenario.delayMs ?? 5);
   }
+  fs.writeFileSync('injected.json', JSON.stringify(spec));
   if (scenario.result) {
     fs.mkdirSync('data/runs', { recursive: true });
     fs.writeFileSync('data/runs/publish-last.json', JSON.stringify(scenario.result));
   }
 })();
+});
 `;
 
 interface Fixture {
@@ -50,7 +57,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }): Promise<Fix
   t.after(() => rm(workspace, { recursive: true, force: true }));
   await mkdir(join(workspace, 'runner'), { recursive: true });
   await mkdir(join(workspace, 'data', 'tasks'), { recursive: true });
-  await writeFile(join(workspace, 'runner', 'publish-job.js'), '// script under test runs in the fake Ego\n');
+  await writeFile(join(workspace, 'runner', 'publish-flow.js'), '// script under test runs in the fake Ego\n');
   const command = join(workspace, 'fake-ego');
   await writeFile(command, fakeEgo, { mode: 0o700 });
   const queueFile = join(workspace, 'queue.json');
@@ -70,8 +77,8 @@ async function fixture(t: { after(fn: () => Promise<void>): void }): Promise<Fix
 }
 
 function config(f: Fixture, overrides: Partial<PostingConfig> = {}): PostingConfig {
-  return { workspace: f.workspace, queueFile: f.queueFile, batchFile: f.batchFile, command: f.command,
-    submit: true, timeoutMs: 60_000, pollMs: 5, ...overrides };
+  return { workspace: f.workspace, stateDir: f.workspace, queueFile: f.queueFile, batchFile: f.batchFile,
+    command: f.command, submit: true, dryRun: false, timeoutMs: 60_000, pollMs: 5, ...overrides };
 }
 
 function claim(): Claim {
@@ -130,11 +137,13 @@ test('已确认岗位不再重复提交，选下一个未确认岗位', () => {
     { seq: 5, runKey, position: 7, event: 'posted' }]), undefined);
 });
 
-test('本地配置要求绝对工作区并给出默认批次文件', () => {
+test('输入默认落在插件状态目录，工作区只要求绝对路径', () => {
   const posting = readPostingConfig({ workspace: '/tmp/work', submit: true }, '/usr/local/bin/ego-browser');
   assert.ok(posting);
-  assert.equal(posting.batchFile, '/tmp/work/.dsh/beacon-posting/b2.json');
-  assert.equal(posting.queueFile, '/tmp/work/data/tasks/publish-queue.json');
+  // 待发岗位与批次由插件管理，不再默认放工作区
+  assert.match(posting.stateDir, /\.dsh[\/\\]beacon[\/\\]posting$/);
+  assert.equal(posting.batchFile, join(posting.stateDir, 'batch.json'));
+  assert.equal(posting.queueFile, join(posting.stateDir, 'queue.json'));
   assert.equal(posting.submit, true);
   assert.throws(() => readPostingConfig({ workspace: 'relative' }, '/bin/ego'), /绝对路径/);
   assert.throws(() => readPostingConfig({ workspace: '/tmp/work', submit: 'yes' }, '/bin/ego'), /submit/);
@@ -147,12 +156,12 @@ test('未配置时只登记任务、不上报就绪', () => {
 });
 
 test('确认配置和 Profile 后就绪', () => {
-  const module = createPostingModule({ config: { workspace: '/tmp/work', queueFile: '/tmp/work/q.json',
-    batchFile: '/tmp/work/b.json', command: '/bin/ego', submit: true, timeoutMs: 60_000, pollMs: 1_000 } });
+  const module = createPostingModule({ config: { workspace: '/tmp/work', stateDir: '/tmp/work', queueFile: '/tmp/work/q.json',
+    batchFile: '/tmp/work/b.json', command: '/bin/ego', submit: true, dryRun: false, timeoutMs: 60_000, pollMs: 1_000 } });
   assert.equal(module.ready(1, { defaultProfile: 'Default', accounts: [] }), true);
   assert.equal(module.ready(1, { accounts: [] }), false);
-  const unarmed = createPostingModule({ config: { workspace: '/tmp/work', queueFile: '/tmp/work/q.json',
-    batchFile: '/tmp/work/b.json', command: '/bin/ego', submit: false, timeoutMs: 60_000, pollMs: 1_000 } });
+  const unarmed = createPostingModule({ config: { workspace: '/tmp/work', stateDir: '/tmp/work', queueFile: '/tmp/work/q.json',
+    batchFile: '/tmp/work/b.json', command: '/bin/ego', submit: false, dryRun: false, timeoutMs: 60_000, pollMs: 1_000 } });
   assert.equal(unarmed.ready(1, { defaultProfile: 'Default', accounts: [] }), false);
 });
 
@@ -171,8 +180,9 @@ test('批次全部确认时转人工，不写发布参数', async t => {
     position, total: 6, event: 'posted', occurred_at: '2026-12-08T13:57:24.473Z' })).join('\n') + '\n');
   const completion = await h.run(claim(), config(f));
   assert.deepEqual(completion, { outcome: 'waiting_human', wait_reason: 'BATCH_COMPLETE' });
+  await assert.rejects(() => readFile(join(f.workspace, 'injected.json'), 'utf8'), /ENOENT/);
   assert.deepEqual(h.steps, ['prepare_batch:running', 'prepare_batch:failed']);
-  await assert.rejects(() => readFile(join(f.workspace, 'data', 'tasks', 'publish.json'), 'utf8'), /ENOENT/);
+  await assert.rejects(() => readFile(join(f.workspace, 'injected.json'), 'utf8'), /ENOENT/);
 });
 
 test('岗位提交成功时按脚本事件推进阶段、计 1 个岗位并上传回执', async t => {
@@ -185,15 +195,19 @@ test('岗位提交成功时按脚本事件推进阶段、计 1 个岗位并上�
     result: { ok: true, code: 'OK', result: { cfg: { id: 'SF-06', title: '岗位 6' }, toast: '职位已提交',
       screenshots: { post: shot } } } });
   const completion = await h.run(claim(), config(f));
+  const injected = JSON.parse(await readFile(join(f.workspace, 'injected.json'), 'utf8'));
+  // 结论要能回到中台：岗位、每步耗时、平台回读值都随 result 上报
   assert.deepEqual(completion, { outcome: 'succeeded', result: { posted: true, position: 6, job_id: 'SF-06',
+    job_title: '岗位 6', summary: '岗位 6｜已提交，等待平台审核', duration_ms: null, steps: [], readback: null,
     screenshot_artifact_id: 'art_test', completed_count: 1, completed_unit: '个岗位' } });
   assert.deepEqual(h.steps, ['prepare_batch:running', 'prepare_batch:completed', 'publish_job:running',
     'publish_job:completed', 'confirm_receipt:running', 'confirm_receipt:completed',
     'return_evidence:running', 'return_evidence:completed']);
   assert.deepEqual(h.progress, [1]);
-  const spec = JSON.parse(await readFile(join(f.workspace, 'data', 'tasks', 'publish.json'), 'utf8'));
-  assert.deepEqual(spec, { dryRun: false, queueFile: f.queueFile, index: 5,
-    beacon: { journal: f.journal, runKey, position: 6, total: 6 } });
+  // 岗位随脚本注入，工作区不再产生 publish.json
+  await assert.rejects(() => readFile(join(f.workspace, 'data', 'tasks', 'publish.json'), 'utf8'), /ENOENT/);
+  assert.deepEqual(injected, { dryRun: false, job: { id: 'SF-06', title: '岗位 6' }, index: 5,
+    source: 'local', beacon: { journal: f.journal, runKey, position: 6, total: 6 } });
 });
 
 test('风控事件立即停止并转人工', async t => {

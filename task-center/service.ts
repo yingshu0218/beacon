@@ -1,3 +1,4 @@
+import { compareVersions } from '../worker-dsh/native/plugin-release.ts';
 import type { Config, WorkerIdentity } from './config.ts';
 import { type ExecutionBoardRow, type Repository, Store } from './storage/store.ts';
 import { allowedTransition, assertHeld, expiration } from './state.ts';
@@ -6,6 +7,19 @@ import { type Actor, type ArtifactKind, type Claim, type ClaimMode, type Complet
   type ProjectRow, type Status, type StepUpdate, type TaskRow, type ExecutionGoal, type ResumeSource,
   canRunOrchestration, conflict, forbidden, id, invalid, missing, nativeTaskType, publicTask, taskOrchestration, timing } from './model.ts';
 import { applyStep, closeRun, currentRun, runsOf } from './workflow.ts';
+
+async function allowsNewClaim(repo: Repository, clientId: string, registration?: NativeRegistration) {
+  const release = await repo.pluginRelease(clientId);
+  if (!release) return true;
+  const version = registration?.plugin_version;
+  if (!version) return false;
+  const minimum = JSON.parse(release.payload).minimum;
+  try {
+    const [base, prerelease] = version.split('+')[0]!.split('-', 2);
+    const difference = compareVersions(base!, minimum);
+    return difference > 0 || (difference === 0 && !prerelease);
+  } catch { return false; }
+}
 
 function failurePatch(task: TaskRow, error: ExecutionError, now: Date): { status: Status; fields: Partial<TaskRow> } {
   const retry = error.retryable && task.attempt < task.max_attempts;
@@ -453,6 +467,7 @@ export class TaskService {
     return this.store.read(async repo => {
       await repo.activeClient(who.clientId);
       const executor = await repo.executor(who, executorId);
+      if (!await allowsNewClaim(repo, who.clientId, registration)) return false;
       return Boolean(await repo.nextTask(who.clientId, executor, this.clock(), 'automatic', registration));
     });
   }
@@ -495,6 +510,7 @@ export class TaskService {
           }
           return { task: await this.claimValue(repo, prior, await repo.definition(prior.task_type_id, prior.task_type_version)) };
         }
+        if (!await allowsNewClaim(repo, who.clientId, native.registration)) return { task: null };
       }
       const task = await repo.nextTask(who.clientId, executor, now, native?.mode, native?.registration, native?.availability);
       if (!task) return { task: null };

@@ -61,6 +61,8 @@ export async function openStore(config: Config, now: Date) {
         const fields = { name: c.name, domains: JSON.stringify(c.domains), updated_at: now.toISOString() };
         await trx('clients').insert({ id: c.id, ...fields, status: 'active', created_at: fields.updated_at })
           .onConflict('id').merge(fields);
+        const devices = await trx('device_enrollments').where({ client_id: c.id, status: 'approved' });
+        for (const device of devices) config.bindDevice(c.id, device.name, device.token_hash);
         if (c.mcpBindings.length) {
           await trx('executors').where({ status: 'online' })
             .whereIn(['name', 'token_hash'], c.mcpBindings.map(binding => [binding.name, binding.hash]))
@@ -88,6 +90,58 @@ async function loadCatalog(db: Knex.Transaction, catalog: Catalog, validators: V
 
 export class Repository {
   private db: Knex;
+  approvedDevice(clientId: string, hash: string) {
+    return this.db('device_enrollments').where({ client_id: clientId, token_hash: hash, status: 'approved' })
+      .first('id', 'status');
+  }
+
+  private pendingCutoff(now: string) {
+    return new Date(Date.parse(now) - 24 * 3600_000).toISOString();
+  }
+
+  async enrollDevice(clientId: string, hash: string, name: string, platform: string, now: string) {
+    await this.activeClient(clientId);
+    const pending = { client_id: clientId, status: 'pending' };
+    await this.db('device_enrollments').where(pending).where('created_at', '<=', this.pendingCutoff(now)).delete();
+    const identity = { client_id: clientId, token_hash: hash };
+    const existing = await this.db('device_enrollments').where(identity).first('id', 'status');
+    if (existing) return existing;
+    const count = await this.db('device_enrollments').where(pending).count({ count: '*' }).first();
+    if (Number(count?.count) >= 100) throw conflict('待审设备已达上限');
+    const deviceId = id('dev');
+    const row = { id: deviceId, status: 'pending' };
+    await this.db('device_enrollments').insert({ ...identity, ...row, name: name + '-' + deviceId.slice(-8),
+      platform, created_at: now, updated_at: now });
+    return row;
+  }
+
+  pendingDevices(clientId: string, now: string) {
+    return this.db('device_enrollments').where({ client_id: clientId, status: 'pending' })
+      .where('created_at', '>', this.pendingCutoff(now)).select('id', 'name', 'platform', 'created_at').orderBy('created_at', 'desc');
+  }
+
+  async approveDevice(clientId: string, deviceId: string, now: string) {
+    const where = { client_id: clientId, id: deviceId };
+    await this.activeClient(clientId);
+    const device = await this.db('device_enrollments').where(where)
+      .andWhere(query => query.where('status', 'approved').orWhere('created_at', '>', this.pendingCutoff(now)))
+      .first('name', 'token_hash');
+    if (!device) throw missing('设备申请');
+    await this.db('device_enrollments').where({ ...where, status: 'pending' }).update({ status: 'approved', updated_at: now });
+    return device;
+  }
+
+  async pluginRelease(clientId: string) {
+    const row = await this.db('plugin_releases').where({ client_id: clientId }).first('envelope');
+    return row ? JSON.parse(row.envelope) as { payload: string; signature: string } : null;
+  }
+
+  async publishPluginRelease(clientId: string, release: { payload: string; signature: string }, now: string) {
+    const fields = { envelope: JSON.stringify(release), updated_at: now };
+    await this.db('plugin_releases').insert({ client_id: clientId, ...fields, created_at: now })
+      .onConflict('client_id').merge(fields);
+  }
+
   constructor(db: Knex) { this.db = db; }
 
   clientIds(): Promise<string[]> { return this.db('clients').pluck('id'); }

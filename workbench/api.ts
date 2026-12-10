@@ -18,7 +18,7 @@ export interface Device {
     step: string | null; completed_count?: number; completion_unit?: string }[];
   supported_task_types?: { id: string; version: number; ready: boolean; workflow_actions?: string[] }[];
 }
-export interface ExecutorOverview { executors: Device[]; connectorVersion: string | null }
+export interface ExecutorOverview { management?: DeviceManagement; executors: Device[]; connectorVersion: string | null }
 export interface WebSession {
   user: { id: string; username: string; role: 'admin' };
   workspaces: { id: string; name: string }[];
@@ -212,4 +212,44 @@ export async function dispatchTask(clientId: string, taskId: string, send = fetc
 export async function loadArtifact(clientId: string, task: string, artifact: string, send = fetch): Promise<Blob> {
   const route = 'tasks/' + encodeURIComponent(task) + '/artifacts/' + encodeURIComponent(artifact);
   return (await request(route, { headers: { 'x-beacon-workspace': clientId }, signal: AbortSignal.timeout(20_000) }, send)).blob();
+}
+
+export interface DeviceManagement {
+  devices: { id: string; name: string; platform: string; created_at: string }[];
+  target?: string;
+  minimum?: string;
+}
+
+export function pluginStatus(version?: string, policy?: DeviceManagement) {
+  if (!policy?.target || !policy.minimum) return '';
+  if (!version) return '未登记版本';
+  const match = /^(\d+)\.(\d+)\.(\d+)(-[^+]+)?(?:\+.*)?$/.exec(version);
+  if (!match) return '版本未知';
+  function compare(target: string) {
+    const parts = target.split('.').map(Number);
+    return Number(match![1]) - parts[0]! || Number(match![2]) - parts[1]!
+      || Number(match![3]) - parts[2]! || (match![4] ? -1 : 0);
+  }
+  if (compare(policy.minimum) < 0) return '暂停新领单';
+  const difference = compare(policy.target);
+  return difference < 0 ? '可升级' : difference > 0 ? '高于正式版' : '已同步';
+}
+
+export async function loadDeviceManagement(clientId: string): Promise<DeviceManagement> {
+  const [pending, current] = await Promise.all([
+    readApi('device-enrollments', { clientId }) as Promise<Pick<DeviceManagement, 'devices'>>,
+    readApi('plugin-release', { clientId }) as Promise<{ release: { payload: string } | null }>,
+  ]);
+  const manifest = current.release ? JSON.parse(current.release.payload) : undefined;
+  return { devices: pending.devices, target: manifest?.version, minimum: manifest?.minimum };
+}
+
+export function approveDevice(clientId: string, id: string, send = fetch) {
+  return request('device-enrollments/' + encodeURIComponent(id) + '/approve',
+    { method: 'POST', headers: { 'x-beacon-workspace': clientId } }, send);
+}
+
+export function publishRelease(clientId: string, envelope: { payload: string; signature: string }, send = fetch) {
+  return request('plugin-release', { method: 'PUT', headers: { 'x-beacon-workspace': clientId,
+    'content-type': 'application/json' }, body: JSON.stringify(envelope) }, send);
 }

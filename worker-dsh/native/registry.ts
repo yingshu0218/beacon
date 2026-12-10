@@ -5,6 +5,7 @@ import type { Browser, LocalAccount, NativeCenter } from './runner.ts';
 export interface ReadyContext {
   defaultProfile?: string;
   accounts: readonly string[];
+  taskProfile?: (id: string) => string | undefined;
   entryUrl?: string;
 }
 
@@ -15,6 +16,12 @@ export interface ModuleSession {
   instruction: (taskId: string) => string;
   /** How long the session tool may wait for the real work; defaults to 180 seconds. */
   timeoutMs?: number;
+  /** 工具的参数表；缺省为空对象（一次性调用的任务用不到） */
+  parameters?: unknown;
+  /** 可重复调用的任务（如聊天跟进）：模型每调一次做一个 op，靠 finalOp 收尾 */
+  repeatable?: boolean;
+  /** repeatable 任务里代表「这一单结束」的 op 名 */
+  finalOp?: string;
 }
 
 export interface ModuleRunContext {
@@ -24,7 +31,9 @@ export interface ModuleRunContext {
   signal: AbortSignal;
   /** Ego Profiles the browser reported for this claim. */
   profiles: readonly string[];
-  /** The Profile this claim runs in: local task binding, account binding, then default. */
+  /** 可重复调用任务这一次的工具入参（op 等）；一次性任务为空 */
+  args?: unknown;
+  /** The Profile this claim runs in: account binding, local task binding, then default. */
   profile?: string;
   /** Locally mapped Profile for the claim's Beacon account, when one exists. */
   local?: LocalAccount;
@@ -39,10 +48,18 @@ export interface ModuleRunContext {
  * action flow. Adding a task type means writing one module and registering it at
  * the composition root — no routing, heartbeat, evidence or reporting code changes.
  */
+/** 面板里给操作者看的说明：任务会走哪几步、每步按什么规则判断 */
+export interface ModulePanel {
+  workflow?: { id: string; label: string; description: string }[];
+  logic?: { title: string; detail: string }[];
+}
+
 export interface BeaconModule {
   readonly id: string;
   readonly versions: readonly number[];
   readonly session: ModuleSession;
+  /** 只读展示，不参与执行 */
+  readonly panel?: ModulePanel;
   /** Whether this machine can run that exact version now. */
   ready(version: number, context: ReadyContext): boolean;
   run(context: ModuleRunContext): Promise<Completion>;
@@ -120,7 +137,9 @@ export class ModuleRegistry {
     for (const [slot, module] of this.modules) {
       if (wanted && !wanted.has(slot)) continue;
       const version = Number(slot.slice(slot.lastIndexOf('@') + 1));
-      rows.push({ id: module.id, version, ready: module.ready(version, context) });
+      const profile = context.taskProfile?.(module.id);
+      const effective = profile ? { ...context, defaultProfile: profile } : context;
+      rows.push({ id: module.id, version, ready: module.ready(version, effective) });
     }
     return rows;
   }

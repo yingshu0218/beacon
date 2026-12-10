@@ -44,6 +44,33 @@ window.__ModuleLoader__.load({
         workflow: "步骤",
         lastRun: "最近执行",
         profileBinding: "Profile 绑定",
+        sessionDirectory: "会话目录",
+        sessionSourceLocal: "已自定义",
+        sessionSourceConfig: "来自插件配置",
+        sessionSourceDefault: "默认目录",
+        sessionHint: "任务对话开在哪个工作区",
+        postingScripts: "执行脚本",
+        postingScriptsDeps: "依赖",
+        postingScriptsHint: "内置在插件里，不需要配置任何路径；换机器装插件即可",
+        scriptEntry: "入口",
+        scriptPackage: "随插件版本",
+        inputSource: "岗位来源",
+        inputCenter: "中台任务参数",
+        inputLocal: "本地队列",
+        inputQueueCount: "队列岗位数",
+        flow: "执行流程",
+        logic: "判断规则",
+        lastDecision: "最近一次实际判断",
+        decisionCompany: "企业名",
+        decisionCategory: "职位类目",
+        decisionSalary: "薪资档位",
+        decisionDuration: "耗时",
+        decisionNone: "还没有执行记录",
+        scriptReady: "就绪",
+        scriptMissing: "缺文件",
+        scriptUnexpected: "有多余脚本",
+        sessionDefaultOption: "默认目录",
+        sessionMissingOption: "不在工作区列表",
         save: "保存",
         saving: "保存中…",
         reset: "恢复",
@@ -101,6 +128,33 @@ window.__ModuleLoader__.load({
         workflow: "Steps",
         lastRun: "Last run",
         profileBinding: "Profile binding",
+        sessionDirectory: "Session folder",
+        sessionSourceLocal: "custom",
+        sessionSourceConfig: "from plugin config",
+        sessionSourceDefault: "default folder",
+        sessionHint: "Workspace the task conversation opens in",
+        postingScripts: "Script",
+        postingScriptsDeps: "Dependencies",
+        postingScriptsHint: "Bundled in the plugin; nothing to configure. Install the plugin on any machine",
+        scriptEntry: "Entry",
+        scriptPackage: "From package",
+        inputSource: "Job source",
+        inputCenter: "center task params",
+        inputLocal: "local queue",
+        inputQueueCount: "jobs in queue",
+        flow: "Workflow",
+        logic: "Decision rules",
+        lastDecision: "Last run decisions",
+        decisionCompany: "Company",
+        decisionCategory: "Category",
+        decisionSalary: "Salary",
+        decisionDuration: "Duration",
+        decisionNone: "No run yet",
+        scriptReady: "ready",
+        scriptMissing: "missing files",
+        scriptUnexpected: "unexpected script",
+        sessionDefaultOption: "default folder",
+        sessionMissingOption: "not in the workspace list",
         save: "Save",
         saving: "Saving…",
         reset: "Reset",
@@ -235,7 +289,26 @@ window.__ModuleLoader__.load({
       codeEmpty: { padding: "11px 13px", borderRadius: 8, fontSize: 12,
         border: "1px dashed var(--dsw-alias-border-l2)", color: "var(--dsw-alias-label-tertiary)" },
       inline: { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" },
-      select: { height: 30, minWidth: 210, padding: "0 9px", font: "inherit", fontSize: 13,
+      flowList: { margin: "4px 0 0", padding: 0, listStyle: "none" },
+    flowItem: { display: "flex", gap: 8, padding: "4px 0", alignItems: "flex-start" },
+    flowIndex: { fontSize: 11, width: 16, flexShrink: 0, textAlign: "center", borderRadius: 999,
+      background: "var(--dsw-alias-fill-secondary)", color: "var(--dsw-alias-label-secondary)", lineHeight: "16px" },
+    flowLabel: { fontSize: 12.5, color: "var(--dsw-alias-label-primary)" },
+    flowDesc: { fontSize: 11.5, color: "var(--dsw-alias-label-tertiary)", marginTop: 1 },
+    logicList: { display: "flex", flexDirection: "column", gap: 6, marginTop: 4 },
+    logicRow: { display: "flex", gap: 10, alignItems: "flex-start" },
+    logicTitle: { fontSize: 12, minWidth: 64, flexShrink: 0, color: "var(--dsw-alias-label-secondary)" },
+    logicDetail: { fontSize: 12, color: "var(--dsw-alias-label-primary)", lineHeight: 1.5 },
+    scriptRow: { display: "flex", alignItems: "center", gap: 10, padding: "5px 0",
+      borderTop: "1px solid var(--dsw-alias-divider)" },
+    scriptName: { fontFamily: "ui-monospace, SFMono-Regular, monospace", fontSize: 12,
+      color: "var(--dsw-alias-label-primary)", minWidth: 150 },
+    scriptMeta: { fontSize: 11.5, color: "var(--dsw-alias-label-tertiary)", minWidth: 64 },
+    scriptHash: { fontFamily: "ui-monospace, SFMono-Regular, monospace", fontSize: 11.5,
+      color: "var(--dsw-alias-label-secondary)" },
+    pillOk: { fontSize: 11, padding: "2px 8px", borderRadius: 999, background: "rgba(22,163,74,.12)", color: "#16a34a" },
+    pillWarn: { fontSize: 11, padding: "2px 8px", borderRadius: 999, background: "rgba(220,38,38,.12)", color: "#dc2626" },
+    select: { height: 30, minWidth: 210, padding: "0 9px", font: "inherit", fontSize: 13,
         fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", borderRadius: 7,
         border: "1px solid var(--dsw-alias-border-l2)", background: "var(--dsw-alias-bg-base)",
         color: "var(--dsw-alias-label-primary)", cursor: "pointer" },
@@ -318,7 +391,8 @@ window.__ModuleLoader__.load({
     /** 已注册任务的一行；展开后是任务详情。 */
     function TaskRow(props) {
       const { t, task, open, first, onToggle, lastRun, draft, onDraft, onSaveProfile, onResetProfile, busy,
-        options, probing, onReprobe } = props;
+        options, probing, onReprobe, dirDraft, onDraftDirectory, onSaveDirectory, onResetDirectory,
+        workspaceOptions, postingScripts } = props;
       return h("div", null,
         h("button", { style: { ...S.row, ...(first ? S.rowFirst : null), ...(open ? S.rowOpen : null) },
           onClick: () => onToggle(task.id), "aria-expanded": open ? "true" : "false" },
@@ -331,11 +405,13 @@ window.__ModuleLoader__.load({
           h("span", { style: S.grow }),
           h("span", { style: S.chevron }, open ? "▴ " + t("hide") : "▾ " + t("view"))),
         open ? h(TaskDetail, { t, task, lastRun, draft, onDraft, onSaveProfile, onResetProfile, busy,
-          options, probing, onReprobe }) : null);
+          options, probing, onReprobe, dirDraft, onDraftDirectory, onSaveDirectory, onResetDirectory,
+          workspaceOptions, postingScripts }) : null);
     }
 
     function TaskDetail(props) {
-      const { t, task, lastRun, draft, onDraft, onSaveProfile, onResetProfile, busy, options, probing, onReprobe } = props;
+      const { t, task, lastRun, draft, onDraft, onSaveProfile, onResetProfile, busy, options, probing, onReprobe,
+        dirDraft, onDraftDirectory, onSaveDirectory, onResetDirectory, workspaceOptions, postingScripts } = props;
       const tool = task.tool || {};
       const script = task.script || null;
       const steps = script && Array.isArray(script.workflow) ? script.workflow : [];
@@ -344,6 +420,7 @@ window.__ModuleLoader__.load({
       const listed = current && !detected.includes(current) ? [current, ...detected] : detected;
       const text = draft === undefined ? (current === null ? "" : current) : draft;
       const changed = draft !== undefined && draft !== (current === null ? "" : current);
+      const dirChanged = dirDraft !== undefined && dirDraft !== (task.sessionDirectory || "");
 
       return h("div", { style: S.detail },
         h("div", { style: S.kvGrid },
@@ -364,6 +441,63 @@ window.__ModuleLoader__.load({
           steps.length ? h("div", { style: S.kvGrid },
             h(KV, { label: t("workflow"), value: steps.map(step => step.label || step.id).join(" → ") })) : null),
 
+        task.id === "liepin_job_post" && postingScripts ? h("div", { style: S.block },
+          h("div", { style: S.sectionHead },
+            h("span", { style: S.kvKey }, t("postingScripts")),
+            h("span", { style: S.grow }),
+            h("span", { style: postingScripts.missing.length ? S.pillWarn : S.pillOk },
+              postingScripts.missing.length ? t("scriptMissing") : t("scriptReady"))),
+          h("div", { style: S.logicList },
+            h("div", { style: S.logicRow },
+              h("span", { style: S.logicTitle }, t("scriptEntry")),
+              h("span", { style: S.logicDetail },
+                String(postingScripts.entry || "").split("/").pop())),
+            h("div", { style: S.logicRow },
+              h("span", { style: S.logicTitle }, t("postingScriptsDeps")),
+              h("span", { style: S.logicDetail }, postingScripts.files.join("、"))),
+            postingScripts.missing.length ? h("div", { style: S.logicRow },
+              h("span", { style: S.logicTitle }, t("scriptMissing")),
+              h("span", { style: S.logicDetail }, postingScripts.missing.join("、"))) : null)) : null,
+
+        task.flow && task.flow.length ? h("div", { style: S.block },
+          h("span", { style: S.kvKey }, t("flow")),
+          h("ol", { style: S.flowList },
+            task.flow.map((step, index) => h("li", { key: step.id, style: S.flowItem },
+              h("span", { style: S.flowIndex }, String(index + 1)),
+              h("div", null,
+                h("div", { style: S.flowLabel }, step.label),
+                step.description ? h("div", { style: S.flowDesc }, step.description) : null))))) : null,
+
+        task.logic && task.logic.length ? h("div", { style: S.block },
+          h("span", { style: S.kvKey }, t("logic")),
+          h("div", { style: S.logicList },
+            task.logic.map(rule => h("div", { key: rule.title, style: S.logicRow },
+              h("span", { style: S.logicTitle }, rule.title),
+              h("span", { style: S.logicDetail }, rule.detail))))) : null,
+
+        task.lastDecision ? h("div", { style: S.block },
+          h("span", { style: S.kvKey }, t("lastDecision")),
+          h("div", { style: S.logicList },
+            h("div", { style: S.logicRow },
+              h("span", { style: S.logicTitle }, t("decisionCompany")),
+              h("span", { style: S.logicDetail },
+                `${task.lastDecision.company.mode || "—"} · ${task.lastDecision.company.picked || "—"}`
+                + (task.lastDecision.company.score === null ? "" : ` · ${task.lastDecision.company.score}`))),
+            h("div", { style: S.logicRow },
+              h("span", { style: S.logicTitle }, t("decisionCategory")),
+              h("span", { style: S.logicDetail },
+                `${task.lastDecision.category.picked || "—"}`
+                + (task.lastDecision.category.tried.length ? ` · ${task.lastDecision.category.tried.join(" / ")}` : ""))),
+            h("div", { style: S.logicRow },
+              h("span", { style: S.logicTitle }, t("decisionSalary")),
+              h("span", { style: S.logicDetail },
+                (task.lastDecision.salary.picked.join(" - ") || "—")
+                + (task.lastDecision.salary.adjusted.length ? ` · ${task.lastDecision.salary.adjusted.join(" / ")}` : ""))),
+            h("div", { style: S.logicRow },
+              h("span", { style: S.logicTitle }, t("decisionDuration")),
+              h("span", { style: S.logicDetail },
+                task.lastDecision.durationMs === null ? "—" : `${(task.lastDecision.durationMs / 1000).toFixed(1)} 秒`)))) : null,
+
         h("div", { style: S.block },
           h("span", { style: S.kvKey }, t("profileBinding")),
           h("div", { style: S.inline },
@@ -379,6 +513,22 @@ window.__ModuleLoader__.load({
             h("button", { style: S.button, disabled: busy || current === null, onClick: () => onResetProfile(task.id) },
               t("reset")),
             !probing && detected.length === 0 ? h("span", { style: { fontSize: 11.5, ...S.warn } }, t("probeFailed")) : null)),
+
+        h("div", { style: S.block },
+          h("div", { style: S.sectionHead },
+            h("span", { style: S.kvKey }, t("sessionDirectory")),
+            h("span", { style: S.grow }),
+            h("span", { style: { fontSize: 11, color: "var(--dsw-alias-label-tertiary)" } },
+              task.sessionDirectorySource === "local" ? t("sessionSourceLocal")
+                : task.sessionDirectorySource === "config" ? t("sessionSourceConfig") : t("sessionSourceDefault"))),
+          h("div", { style: S.inline },
+            h("select", { style: S.select, value: dirDraft === undefined ? (task.sessionDirectory || "") : dirDraft,
+              onChange: event => onDraftDirectory(task.id, event.target.value) },
+              workspaceOptions.map(option => h("option", { key: option.value, value: option.value }, option.label))),
+            h("button", { style: S.primary, disabled: busy || !dirChanged, onClick: () => onSaveDirectory(task.id, dirDraft) },
+              busy ? t("saving") : t("save")),
+            h("button", { style: S.button, disabled: busy || task.sessionDirectorySource !== "local",
+              onClick: () => onResetDirectory(task.id) }, t("reset")))),
 
         h("div", { style: S.block },
           h("span", { style: S.kvKey }, t("lastRun")),
@@ -423,6 +573,7 @@ window.__ModuleLoader__.load({
       const [saving, setSaving] = React.useState(null);
       const [note, setNote] = React.useState(null);
       const [profiles, setProfiles] = React.useState([]);
+      const [dirDrafts, setDirDrafts] = React.useState({});
       const [probing, setProbing] = React.useState(false);
 
       const load = React.useCallback(async () => {
@@ -460,6 +611,34 @@ window.__ModuleLoader__.load({
       const onDraft = React.useCallback((id, value) => setDrafts(current => ({ ...current, [id]: value })), []);
       const dropDraft = id => setDrafts(current => { const next = { ...current }; delete next[id]; return next; });
 
+      const onDraftDirectory = React.useCallback((id, value) =>
+        setDirDrafts(current => ({ ...current, [id]: value })), []);
+      const dropDirDraft = id => setDirDrafts(current => { const next = { ...current }; delete next[id]; return next; });
+      // 会话目录只影响下次领取开在哪个工作区，保存即时生效
+      const onSaveDirectory = React.useCallback(async (id, directory) => {
+        setSaving(id); setError(null); setNote(null);
+        try {
+          setState(await callHost(ctx, { op: "set_session_directory", id, directory }));
+          dropDirDraft(id);
+          setNote(t("saved"));
+        } catch (e) {
+          setError(String((e && e.message) || e));
+        } finally {
+          setSaving(null);
+        }
+      }, [ctx, t]);
+      const onResetDirectory = React.useCallback(async id => {
+        setSaving(id); setError(null); setNote(null);
+        try {
+          setState(await callHost(ctx, { op: "reset_session_directory", id }));
+          dropDirDraft(id);
+        } catch (e) {
+          setError(String((e && e.message) || e));
+        } finally {
+          setSaving(null);
+        }
+      }, [ctx]);
+
       const onSaveProfile = React.useCallback(async (id, profile) => {
         setSaving(id); setError(null); setNote(null);
         try {
@@ -492,6 +671,23 @@ window.__ModuleLoader__.load({
       const active = Array.isArray(data.active) ? data.active : [];
       const history = Array.isArray(data.history) ? data.history.slice().reverse() : [];
       const accounts = Array.isArray(data.accounts) ? data.accounts : [];
+      /* 会话目录从 DSH 的工作区列表里选，不让人手填路径。
+       * useWorkspaces 是槽位注入的标准 prop；拿不到时退回「默认目录」一项。 */
+      const snapshot = typeof props.useWorkspaces === "function" ? props.useWorkspaces(value => value) : null;
+      const workspaces = Array.isArray(snapshot?.items) ? snapshot.items : [];
+      const defaultDirectory = data.sessionDirectory || "";
+      const workspaceOptions = [
+        ...(defaultDirectory ? [{ value: defaultDirectory, label: `${t("sessionDefaultOption")} · ${defaultDirectory}` }] : []),
+        ...workspaces.filter(w => w && w.path && w.path !== defaultDirectory)
+          .map(w => ({ value: w.path, label: w.title ? `${w.title} · ${w.path}` : w.path })),
+      ];
+      // 已保存的目录若不在当前工作区列表里，也要留一项，避免下拉静默改绑
+      const currentDirs = tasks.map(task => task.sessionDirectory).filter(Boolean);
+      for (const path of new Set(currentDirs)) {
+        if (!workspaceOptions.some(option => option.value === path)) {
+          workspaceOptions.push({ value: path, label: `${t("sessionMissingOption")} · ${path}` });
+        }
+      }
       const lastRunOf = id => active.find(row => row.task_type_id === id)
         || history.find(row => row.task_type_id === id) || null;
 
@@ -513,6 +709,10 @@ window.__ModuleLoader__.load({
             value: data.maxConcurrency === null || data.maxConcurrency === undefined ? t("unlimited") : String(data.maxConcurrency) }),
           h(Stat, { label: t("running"), value: String(active.length) })),
 
+        data.update?.status === "restart_required" ? h("p", { style: S.note },
+          "Beacon " + data.update.target + " 已安装，请重启 DSH 以加载新版。") : null,
+        data.update?.status === "failed" ? h("p", { style: S.error },
+          data.update.paused ? "更新失败，领取已暂停，请检查更新配置。" : "版本检查或安装失败，请检查更新配置。") : null,
         error ? h("p", { style: S.error }, error) : null,
         note ? h("p", { style: S.note }, note) : null,
 
@@ -524,7 +724,9 @@ window.__ModuleLoader__.load({
             ? h("div", { style: S.list }, tasks.map((task, index) => h(TaskRow, { key: task.id, t, task,
                 first: index === 0, open: openTask === task.id, onToggle: toggleTask, lastRun: lastRunOf(task.id),
                 draft: drafts[task.id], onDraft, onSaveProfile, onResetProfile, busy: saving === task.id,
-                options: profiles, probing, onReprobe: () => probe(true) })))
+                options: profiles, probing, onReprobe: () => probe(true),
+                dirDraft: dirDrafts[task.id], onDraftDirectory, onSaveDirectory, onResetDirectory,
+                workspaceOptions, postingScripts: data.postingScripts })))
             : h("p", { style: S.empty }, t("noTasks"))),
 
         h("div", { style: S.columns },

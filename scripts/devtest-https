@@ -1,0 +1,100 @@
+#!/bin/bash
+# 一次性将 test.fpigeon.fun 切换到 HTTPS。由 devtest 的限时 systemd 单元运行。
+set -euo pipefail
+
+domain=test.fpigeon.fun
+conf=/etc/nginx/conf.d/beacon-test-domain.conf
+webroot=/var/www/acme
+old_hash=$(sha256sum "$conf")
+dns_ready() {
+  /usr/local/bin/node --input-type=module - <<'JS'
+import { Resolver, lookup } from 'node:dns/promises';
+const domain = 'test.fpigeon.fun';
+async function matches(server) {
+  const resolver = new Resolver({ timeout: 3500, tries: 1 });
+  if (server) resolver.setServers([(await lookup(server, { family: 4 })).address]);
+  const ipv4 = await resolver.resolve4(domain);
+  const ipv6 = await resolver.resolve6(domain).catch(err => {
+    if (err.code === 'ENODATA' || err.code === 'ENOTFOUND') return [];
+    throw err;
+  });
+  return ipv4.length > 0 && ipv4.every(ip => ip === '8.153.19.221') && !ipv6.length;
+}
+try {
+  const answers = await Promise.all(['dns19.hichina.com', 'dns20.hichina.com', undefined].map(matches));
+  process.exitCode = answers.every(Boolean) ? 0 : 1;
+} catch { process.exitCode = 1; }
+JS
+}
+
+# 等权威与递归 DNS 都收敛，并跨过原记录的 600 秒 TTL。
+confirmed=0
+attempts=0
+until (( attempts >= 3 )); do
+  if dns_ready; then
+    (( confirmed += 1 ))
+    if (( confirmed >= 3 )); then
+      if /opt/certbot-venv/bin/certbot certonly --non-interactive --webroot -w "$webroot" \
+          -d "$domain" --cert-name "$domain" --preferred-challenges http --keep-until-expiring --agree-tos; then break; fi
+      (( attempts += 1 ))
+      confirmed=0
+    fi
+  else
+    confirmed=0
+  fi
+  sleep 300
+done
+[[ "$attempts" -lt 3 && -s "/etc/letsencrypt/live/$domain/fullchain.pem" ]]
+[[ "$(sha256sum "$conf")" == "$old_hash" ]]
+stage=$(mktemp -d /etc/nginx/beacon-https.XXXXXX)
+trap 'rm -rf "$stage"' EXIT
+cp -p "$conf" "$stage/original"
+cat > "$stage/https" <<'NGINX'
+server {
+    listen 80;
+    server_name test.fpigeon.fun;
+    location ^~ /.well-known/acme-challenge/ { root /var/www/acme; }
+    location / { return 301 https://test.fpigeon.fun$request_uri; }
+}
+server {
+    listen 443 ssl;
+    server_name test.fpigeon.fun;
+    ssl_certificate /etc/letsencrypt/live/test.fpigeon.fun/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/test.fpigeon.fun/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    root /var/www/beacon-workbench/current;
+    index index.html;
+    charset utf-8;
+    location / {
+        try_files $uri $uri/ =404;
+        add_header Cache-Control "no-cache" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Referrer-Policy no-referrer always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'" always;
+    }
+    location ^~ /api/v1/ {
+        client_max_body_size 0;
+        proxy_http_version 1.1;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_read_timeout 180s;
+        proxy_pass http://127.0.0.1:9601;
+    }
+}
+NGINX
+chmod 644 "$stage/https"
+mv "$stage/https" "$conf"
+if nginx -t && systemctl reload nginx; then
+  for i in {1..12}; do
+    code=$(curl --noproxy '*' -s --max-time 5 --resolve "$domain:443:127.0.0.1" \
+      -o /dev/null -w '%{http_code}' "https://$domain/api/v1/executors" || true)
+    if [[ "$code" == 401 ]]; then echo 'Beacon HTTPS 已启用并验证。'; exit 0; fi
+    sleep 1
+  done
+fi
+mv "$stage/original" "$conf"
+nginx -t && systemctl reload nginx
+exit 1

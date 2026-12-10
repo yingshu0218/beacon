@@ -140,3 +140,46 @@ test('回执丢失后重发完成请求，中台只处理一次', async t => {
   assert.equal(detail.task.status, 'succeeded');
   assert.equal(detail.events.filter(event => event.to_status === 'succeeded').length, 1);
 });
+
+test('同一 MCP 连接可撤销和恢复就绪，设备身份保持不变', async t => {
+  const { app, a, center, signal } = await setup(t);
+  await center.queueReady(signal);
+  async function state() {
+    const response = await app.inject({ method: 'GET', url: '/api/v1/executors', headers: bearer(a.admin_token) });
+    assert.equal(response.statusCode, 200);
+    return response.json().executors[0];
+  }
+  const original = await state();
+  for (const ready of [false, true]) {
+    await center.refreshCapabilities([{ id: type, version: 3, ready }], signal);
+    const current = await state();
+    assert.equal(current.id, original.id);
+    assert.equal(current.supported_task_types[0].ready, ready);
+  }
+});
+
+test('提高最低插件版本后旧会话继续续租和回写，新任务等升级后再领取', async t => {
+  const { app, a, center, signal, prepare, detail } = await setup(t);
+  const { task, executor } = await prepare();
+  const create = await app.inject({ method: 'POST', url: '/api/v1/tasks', headers: bearer(a.admin_token),
+    payload: { client_id: a.id, task_type_id: type, task_name: '升级后领取', target_executor_id: executor, idempotency_key: randomUUID() } });
+  assert.equal(create.statusCode, 201);
+  const taskId = create.json().task_id;
+  const dispatch = await app.inject({ method: 'POST', url: '/api/v1/tasks/' + taskId + '/dispatch',
+    headers: bearer(a.admin_token), payload: {} });
+  assert.equal(dispatch.statusCode, 200);
+  await app.store.write(repo => repo.publishPluginRelease(a.id,
+    { payload: JSON.stringify({ minimum: '99.0.0' }), signature: 'fixture' }, new Date().toISOString()));
+  assert.equal((await center.heartbeat(task, signal)).cancel_requested, false);
+  await center.complete(task, succeeded(await run(task, signal, center)), signal);
+  assert.equal((await detail(task.id)).task.status, 'succeeded');
+  assert.equal(await center.queueReady(signal), false);
+  for (const mode of ['automatic', 'manual'] as const) {
+    assert.equal(await center.claim(mode, randomUUID(), signal, { available_account_ids: [], allow_unbound: true }), null);
+  }
+  assert.equal((await detail(taskId)).task.status, 'pending');
+  await app.store.write(repo => repo.publishPluginRelease(a.id,
+    { payload: JSON.stringify({ minimum: '1.0.0' }), signature: 'fixture' }, new Date().toISOString()));
+  assert.equal(await center.queueReady(signal), true);
+  assert.equal((await center.claim('automatic', randomUUID(), signal, { available_account_ids: [], allow_unbound: true }))?.id, taskId);
+});

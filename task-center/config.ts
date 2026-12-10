@@ -20,6 +20,9 @@ export interface WebUser {
 }
 export interface Config {
   dataDir: string; definitionsDir: string; clients: ClientConfig[]; webUsers: WebUser[];
+  enrollmentClientId?: string;
+  bindDevice(clientId: string, name: string, hash: string): void;
+  releasePublicKey?: string;
   authenticate: (authorization: string | undefined) => Principal;
 }
 const str = { type: 'string', minLength: 1 };
@@ -78,8 +81,21 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
         || user.client_ids.some(client => !clientIds.has(client))) throw new Error('工作台用户身份重复或客户授权无效');
     names.add(name); userIds.add(user.id);
   }
-  return { clients, webUsers, dataDir: resolve(env.BEACON_DATA_DIR ?? '.beacon'),
+  const enrollmentClientId = env.BEACON_ENROLLMENT_CLIENT_ID || undefined;
+  if (enrollmentClientId && !clientIds.has(enrollmentClientId)) throw new Error('设备审批工作台无效');
+  return { clients, webUsers, enrollmentClientId,
+    bindDevice(clientId, name, hash) {
+      const client = clients.find(c => c.id === clientId);
+      if (!client) throw new Error('设备审批工作台无效');
+      const existing = principals.get(hash);
+      if (existing?.role === 'worker' && existing.clientId === clientId && existing.name === name && existing.mcpKind === 'dsh') return;
+      if (workerNames.has(name) || existing) throw new Error('设备身份重复');
+      bind(hash, { role: 'worker', clientId, name, hash, mcpKind: 'dsh' });
+      workerNames.add(name);
+      client.mcpBindings.push({ name, hash });
+    }, dataDir: resolve(env.BEACON_DATA_DIR ?? '.beacon'),
     definitionsDir: resolve(env.BEACON_DEFINITIONS_DIR ?? fileURLToPath(new URL('../definitions', import.meta.url))),
+    releasePublicKey: env.BEACON_RELEASE_PUBLIC_KEY,
     authenticate(header) {
       const match = /^Bearer (\S+)$/i.exec(header ?? '');
       const identity = match && principals.get(digest(match[1]!));

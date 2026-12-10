@@ -1,3 +1,5 @@
+import { createHash, createPublicKey } from 'node:crypto';
+import { verifyRelease } from '../worker-dsh/native/plugin-release.ts';
 import Fastify, { type FastifyRequest } from 'fastify';
 import multipart from '@fastify/multipart';
 import { mkdir, open, rm } from 'node:fs/promises';
@@ -70,6 +72,57 @@ export async function buildApp(config: Config, clock: () => Date = () => new Dat
     registerEntryMcp(app, service, (client, target) => connections.notifyQueue(client, target));
     await app.register(multipart, { limits: { fileSize: Infinity, files: 1 } });
     const base = '/api/v1';
+    const enrollments = base + '/device-enrollments';
+    app.post<{ Body: { name: string; platform: string } }>(enrollments, {
+      config: { enrollmentEndpoint: true }, bodyLimit: 1024,
+      schema: { body: object({ name: { ...string, maxLength: 64, pattern: '^[^\\x00-\\x1f\\x7f]+$' },
+        platform: { enum: ['win32', 'darwin'] } }) },
+    }, async (req, reply) => {
+      const clientId = config.enrollmentClientId;
+      const token = /^Bearer (dsh_[0-9a-f]{64})$/.exec(req.headers.authorization ?? '')?.[1];
+      if (!token) throw forbidden();
+      reply.header('Cache-Control', 'no-store');
+      let known: Principal | undefined;
+      try { known = config.authenticate(req.headers.authorization); }
+      catch (error) {
+        if (!(error instanceof ApiError && error.statusCode === 401)) throw error;
+      }
+      if (known) {
+        if (known.role !== 'worker' || known.mcpKind !== 'dsh') throw forbidden();
+        const approved = await store.read(repo => repo.approvedDevice(known.clientId, known.hash));
+        if (!approved) throw forbidden();
+        return approved;
+      }
+      if (!clientId) throw missing('设备审批入口');
+      const hash = createHash('sha256').update(token).digest('hex');
+      return store.write(repo => repo.enrollDevice(clientId, hash, req.body.name, req.body.platform, clock().toISOString()));
+    });
+    app.get(enrollments, async req => {
+      const clientId = admin(req);
+      return { devices: await store.read(repo => repo.pendingDevices(clientId, clock().toISOString())) };
+    });
+    app.post<{ Params: { id: string } }>(enrollments + '/:id/approve', async req => {
+      const clientId = admin(req);
+      const device = await store.write(repo => repo.approveDevice(clientId, req.params.id, clock().toISOString()));
+      config.bindDevice(clientId, device.name, device.token_hash);
+      return { status: 'approved' };
+    });
+    app.get(base + '/plugin-release', async (req, reply) => {
+      const identity = req.principal;
+      if (identity.role === 'worker' && identity.mcpKind !== 'dsh') throw forbidden();
+      reply.header('Cache-Control', 'no-store');
+      return { release: await store.read(repo => repo.pluginRelease(identity.clientId)) };
+    });
+    app.put<{ Body: { payload: string; signature: string } }>(base + '/plugin-release', {
+      schema: { body: object({ payload: string, signature: string }) }, bodyLimit: 16384,
+    }, async req => {
+      const clientId = admin(req);
+      if (!config.releasePublicKey) throw new ApiError(503, 'RELEASE_DISABLED', '尚未配置发布验签公钥');
+      try { verifyRelease(req.body, createPublicKey(config.releasePublicKey)); }
+      catch { throw invalid('插件版本清单或签名无效'); }
+      await store.write(repo => repo.publishPluginRelease(clientId, req.body, clock().toISOString()));
+      return { release: req.body };
+    });
     const taskIdentity = { client_id: string, task_type_id: string, idempotency_key: string };
     app.post<{ Body: CreateTask }>(base + '/tasks', { schema: { body: { oneOf: [
       object({ ...taskIdentity, params: {}, account_id: nullable(string), dispatch_mode: { enum: dispatchModes } }, [...Object.keys(taskIdentity), 'params']),

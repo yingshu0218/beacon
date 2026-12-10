@@ -88,3 +88,28 @@ test('新版表单只提交业务字段，列表发起使用独立接口', async
   });
   assert.equal(outcome.dispatch_mode, 'immediate');
 });
+
+test('设备批准和版本发布沿用当前工作台权限', async () => {
+  const { approveDevice, publishRelease } = await import('../workbench/api.ts');
+  const calls: string[] = [];
+  const send: typeof fetch = async (url, init) => {
+    assert.equal(new Headers(init?.headers).get('x-beacon-workspace'), 'client-example');
+    calls.push(init?.method + ' ' + url);
+    return Response.json({});
+  };
+  await approveDevice('client-example', 'dev_a', send);
+  await publishRelease('client-example', { payload: '{}', signature: 'invalid' }, send);
+  assert.deepEqual(calls, ['POST /api/v1/device-enrollments/dev_a/approve', 'PUT /api/v1/plugin-release']);
+});
+
+test('执行器列表区分需升级、可升级、当前版本和更高版本', async () => {
+  const { pluginStatus } = await import('../workbench/api.ts');
+  const policy = { target: '1.23.0', minimum: '1.20.0', devices: [] };
+  assert.equal(pluginStatus('1.9.0', policy), '暂停新领单');
+  assert.equal(pluginStatus('1.20.0-rc.1', policy), '暂停新领单');
+  assert.equal(pluginStatus('1.22.0', policy), '可升级');
+  assert.equal(pluginStatus('1.23.0', policy), '已同步');
+  assert.equal(pluginStatus('1.24.0', policy), '高于正式版');
+  assert.equal(pluginStatus(undefined, policy), '未登记版本');
+  assert.equal(pluginStatus('1.20.0'), '');
+});

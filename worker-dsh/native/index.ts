@@ -1,16 +1,22 @@
+import { updateCheck } from './update-check.ts';
+import { deviceEnrollment } from './enrollment.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Completion, NativePresence } from '../../task-center/model.ts';
 import type { ObservedActionRun, PostingProgress } from '../../task-center/native-observation.d.ts';
-import { EgoBrowser } from './ego.ts';
+import { assertRunnableCommand, EgoBrowser, resolveEgoCommand } from './ego.ts';
 import { defaultLiepinEntry, liepinEntry, liepinModule } from './liepin.ts';
+import { createScreeningModule, defaultScreeningWorkspace } from './screening.js';
+import { createChatModule, defaultChatWorkspace } from './chat.js';
 import { createPostingModule, readPostingConfig } from './posting.ts';
 import { BeaconMcpClient, pluginVersion } from './mcp-client.ts';
 import { ModuleRegistry, parseTaskTypeRef, sessionInstruction } from './registry.ts';
 import { createProfileProbe } from './profile-probe.ts';
-import { openTaskProfiles, validProfile } from './task-profiles.ts';
+import { openTaskBindings, validProfile } from './task-bindings.ts';
+import { readPostingDecision, readPostingQueue, readPostingScripts } from './posting-scripts.ts';
 import { defaultSessionDirectory, readSessionSettings, sessionDirectory, sessionPlan, type SessionSettings } from './session-plan.ts';
 import { BeaconRunner, type LocalAccount, type SessionDriver } from './runner.ts';
 import { observeSession, type ObservedSession, type SessionProjections, type SessionWatch } from './observation.ts';
@@ -67,6 +73,9 @@ interface DshHost {
 interface Config {
   endpoint: string;
   credentialRef?: string;
+  autoEnroll?: boolean;
+  updateProfile?: string;
+  updatePolicy?: 'manual' | 'auto';
   egoCommand?: string;
   egoProfileId?: string;
   liepinEntryUrl?: string;
@@ -80,6 +89,12 @@ interface Config {
   observeSession?: SessionWatch;
   /** 诚猎通岗位上架的本机批次与脚本配置；缺省时该任务只登记、不可执行。 */
   posting?: unknown;
+  /** 每日人才筛选：工作区与超时；缺省沿用 posting 的工作区。 */
+  screening?: { workspace?: string; timeoutMs?: number };
+  /** 聊天跟进：工作区与超时；缺省沿用 screening 的工作区。 */
+  chat?: { workspace?: string; timeoutMs?: number };
+  /** 按任务类型单独指定任务会话使用的模型，形如 "provider/model"。 */
+  taskModels?: Record<string, string>;
   /** Local allowlist of `id@version` pairs; omitted means every registered version. */
   taskTypes?: string[];
   /** Where task → Ego Profile bindings live; defaults to `<home>/.dsh/beacon/task-profiles.json`. */
@@ -88,12 +103,22 @@ interface Config {
 
 const textOutput = { schema: { type: 'string' as const }, render: (_args: unknown, value: string) => [{ type: 'text' as const, text: value }] };
 
-function dshSession(ctx: DshHost, sessionSettings: SessionSettings, center: BeaconMcpClient, managed: Set<string>): SessionDriver {
+/** "provider/model" → { provider, model }；格式不对返回 undefined 而不是抛错 */
+function parseModelRef(value: unknown) {
+  if (typeof value !== 'string') return undefined;
+  const at = value.indexOf('/');
+  if (at <= 0 || at === value.length - 1) return undefined;
+  return { provider: value.slice(0, at), model: value.slice(at + 1) };
+}
+
+function dshSession(ctx: DshHost, sessionSettings: SessionSettings,
+  resolveDirectory: (taskType: string) => string, center: BeaconMcpClient, managed: Set<string>,
+  taskModels?: Record<string, { provider: string; model: string }>): SessionDriver {
   return async (task, module, execute, signal) => {
     const plan = sessionPlan(task, sessionSettings);
     // 中台首轮只接受原会话，本机不能偷偷换一个：拒绝续接就转人工。
     if (plan.kind === 'reject') return { outcome: 'waiting_human', wait_reason: plan.reason };
-    const directory = sessionDirectory(sessionSettings, task.task_type_id);
+    const directory = resolveDirectory(task.task_type_id);
     await mkdir(directory, { recursive: true });
     signal.throwIfAborted();
     const resume = plan.kind === 'resume' ? plan.sessionId : undefined;
@@ -101,13 +126,31 @@ function dshSession(ctx: DshHost, sessionSettings: SessionSettings, center: Beac
     const unavailable = { outcome: 'waiting_human', wait_reason: 'SESSION_UNAVAILABLE' } as const;
     if (resume && (managed.has(resume) || ctx.agents.get(resume))) return unavailable;
     let result: Promise<Completion> | undefined;
-    const settings: SetupAgent = { signal, agentOptions: ctx.agentDefaultModel.currentSelection(),
+    let toolCalls = 0;
+    /* 任务会话默认用 Profile 的模型；配置了 taskModels 时按任务类型单独指定，
+     * 免得某个任务的模型不可用把整套核对待住。 */
+    const override = taskModels?.[task.task_type_id] ?? taskModels?.default;
+    const agentOptions = override
+      ? { ...ctx.agentDefaultModel.currentSelection(), provider: override.provider, model: override.model }
+      : ctx.agentDefaultModel.currentSelection();
+    const settings: SetupAgent = { signal, agentOptions,
       setup(agentCtx) {
         agentCtx.tools.restrict({ allow: [] });
         agentCtx.tools.register({ name: module.session.toolName, description: module.session.toolDescription,
-          parameters: {}, output: textOutput, timeoutMs: module.session.timeoutMs ?? 180_000,
-          async execute(_args, tool) {
+          parameters: (module.session.parameters ?? {}) as Record<string, unknown>, output: textOutput, timeoutMs: module.session.timeoutMs ?? 180_000,
+          async execute(args, tool) {
+            toolCalls += 1;
             signal.throwIfAborted();
+            /* 可重复调用的任务：每次调用做一个动作，把结果立刻交回模型；
+             * 只有 finalOp 那一次的结果才作为整单完成结果。 */
+            if (module.session.repeatable) {
+              const outcome = await execute(tool.signal, args);
+              if (module.session.finalOp && (args as { op?: string } | undefined)?.op === module.session.finalOp) {
+                result = Promise.resolve(outcome);
+              }
+              const payload = (outcome as { result?: unknown }).result ?? outcome;
+              return JSON.stringify(payload);
+            }
             result ??= execute(tool.signal);
             return JSON.stringify(await result);
           },
@@ -136,7 +179,14 @@ function dshSession(ctx: DshHost, sessionSettings: SessionSettings, center: Beac
       await ctx.sessionController.prompt({ sessionId, requestId: randomUUID(), mode: 'queue', content: [{ type: 'text', text }] }, signal);
       await handle.agent.whenIdle();
       signal.throwIfAborted();
-      if (!result) throw new Error('DSH 没有调用 Beacon 核对工具');
+      if (!result) {
+        /* 一次工具都没调起来，多半是模型额度/凭据问题，重试只会再烧一遍配额；
+         * 调过工具但没 finish，说明做到一半断了，如实带上进度让中台决定。 */
+        const failure = toolCalls === 0
+          ? { code: 'MODEL_UNAVAILABLE', message: '任务模型的调用没有成功（额度或凭据），本次未执行任何页面动作', retryable: false }
+          : { code: 'INCOMPLETE', message: `任务未调用 ${module.session.finalOp ?? 'finish'} 收尾，已执行 ${toolCalls} 个动作`, retryable: true };
+        throw Object.assign(new Error(failure.message), { beaconError: failure });
+      }
       return await result;
     } finally {
       signal.removeEventListener('abort', abort);
@@ -147,21 +197,25 @@ function dshSession(ctx: DshHost, sessionSettings: SessionSettings, center: Beac
 }
 
 export function apply(ctx: DshHost, config: Config) {
-  if (!config?.endpoint) return;
+  if (!config?.endpoint) {
+    log('config_endpoint_missing');
+    return;
+  }
   const endpoint = URL.parse(config.endpoint);
   const credentialRef = config?.credentialRef ?? 'BEACON_DSH_TOKEN';
-  const command = config?.egoCommand ?? join(homedir(), '.local', 'bin', 'ego-browser');
+  // 命令可以是绝对路径、~ 路径、PATH 里的命令名，或留空按平台自动探测
+  const command = assertRunnableCommand(resolveEgoCommand(config?.egoCommand));
   const sessionSettings = readSessionSettings({ sessionDirectory: config?.sessionDirectory,
     sessionDirectories: config?.sessionDirectories, sessionPolicy: config?.sessionPolicy }, defaultSessionDirectory());
   const local = endpoint?.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname);
   if (!endpoint || (endpoint.protocol !== 'https:' && !local) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash
-      || !/^[A-Z_][A-Z_0-9]*$/.test(credentialRef) || !isAbsolute(command)) {
+      || !/^[A-Z_][A-Z_0-9]*$/.test(credentialRef)) {
     throw new Error('Beacon 插件的 MCP 地址、凭据变量或本机路径无效');
   }
   const browser = new EgoBrowser(command);
   // One probe shared by the panel and the binding check; Ego CLI spawns are not free.
   const probeProfiles = createProfileProbe(signal => browser.profiles(signal));
-  const defaultProfile = typeof config.egoProfileId === 'string' ? config.egoProfileId.trim() || undefined : undefined;
+  let defaultProfile = typeof config.egoProfileId === 'string' ? config.egoProfileId.trim() || undefined : undefined;
   const liepinEntryUrl = config.liepinEntryUrl ?? defaultLiepinEntry;
   const maxConcurrency = config.maxConcurrency ?? null;
   if (maxConcurrency !== null && (!Number.isSafeInteger(maxConcurrency) || maxConcurrency < 1)) throw new Error('Beacon 并发上限无效');
@@ -174,8 +228,12 @@ export function apply(ctx: DshHost, config: Config) {
   }
   const accountIds = Object.keys(accountProfiles);
   const taskProfilesFile = config.taskProfilesFile ?? join(homedir(), '.dsh', 'beacon', 'task-profiles.json');
-  if (!isAbsolute(taskProfilesFile) || !taskProfilesFile.endsWith('.json')) throw new Error('Beacon 任务 Profile 绑定文件路径无效');
-  const taskProfiles = openTaskProfiles(taskProfilesFile);
+  if (!isAbsolute(taskProfilesFile) || !taskProfilesFile.endsWith('.json')) throw new Error('Beacon 任务绑定文件路径无效');
+  const bindings = openTaskBindings(taskProfilesFile);
+  /* 会话目录的取值顺序：面板里为这个任务设置过 > 配置文件 sessionDirectories > 默认目录。
+   * 面板值存在本机绑定文件里，改完对下一次领取生效，不用重启插件。 */
+  const resolveSessionDirectory = (type: string) =>
+    bindings.sessionDirectory(type) ?? sessionDirectory(sessionSettings, type);
   const watch = config.observeSession;
   if (watch && (!/^(?:session-)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(watch.sessionId)
     || typeof watch.title !== 'string' || !watch.title.trim() || watch.title.length > 120
@@ -185,7 +243,26 @@ export function apply(ctx: DshHost, config: Config) {
   const posting = readPostingConfig(config.posting, command);
   let wake = () => {};
   // Composition root: every task module registers here. Adding a task type is one entry.
-  const modules = new ModuleRegistry().register(liepinModule).register(createPostingModule({ config: posting }));
+  const screening = {
+    workspace: (typeof config.screening?.workspace === 'string' && config.screening.workspace.trim())
+      || posting?.workspace || defaultScreeningWorkspace(),
+    timeoutMs: config.screening?.timeoutMs,
+  };
+  const chat = {
+    workspace: (typeof config.chat?.workspace === 'string' && config.chat.workspace.trim())
+      || screening.workspace || defaultChatWorkspace(),
+    timeoutMs: config.chat?.timeoutMs,
+  };
+  const taskModels: Record<string, { provider: string; model: string }> = {};
+  for (const [taskType, ref] of Object.entries(config.taskModels ?? {})) {
+    const parsed = parseModelRef(ref);
+    if (!parsed) throw new Error('Beacon 任务模型配置无效：' + taskType);
+    taskModels[taskType] = parsed;
+  }
+  // Composition root: every task module registers here. Adding a task type is one entry.
+  const modules = new ModuleRegistry().register(liepinModule).register(createPostingModule({ config: posting }))
+    .register(createScreeningModule({ config: screening, command }))
+    .register(createChatModule({ config: chat, command }));
   const only = config.taskTypes;
   if (only !== undefined) {
     if (!Array.isArray(only) || !only.length) throw new Error('Beacon 任务类型白名单必须是非空数组');
@@ -196,23 +273,33 @@ export function apply(ctx: DshHost, config: Config) {
       }
     }
   }
-  const readyContext = { defaultProfile, accounts: accountIds, entryUrl: liepinEntryUrl };
-  const supported = modules.supported(readyContext, only);
-  const center = new BeaconMcpClient(endpoint, async () => {
+  const readyContext = {
+    get defaultProfile() { return defaultProfile; },
+    taskProfile: (id: string) => bindings.profile(id),
+    accounts: accountIds, entryUrl: liepinEntryUrl,
+  };
+  let supported = modules.supported(readyContext, only);
+  const enroll = deviceEnrollment(endpoint);
+  const resolveToken = async () => {
     const value = await ctx.credentials.resolve(credentialRef);
-    return value?.source === 'env' ? value.value : process.env[credentialRef];
-  }, () => wake(), { plugin_id: 'beacon.dsh', protocol_version: 1, max_concurrency: maxConcurrency, account_ids: accountIds,
+    const token = value?.source === 'env' ? value.value : process.env[credentialRef];
+    if (token || !config.autoEnroll) return token;
+    return enroll();
+  };
+  const center = new BeaconMcpClient(endpoint, resolveToken, () => wake(), { plugin_id: 'beacon.dsh', protocol_version: 1, max_concurrency: maxConcurrency, account_ids: accountIds,
     supported_task_types: supported });
   const managed = new Set<string>();
-  const worker = new BeaconRunner(center, browser, dshSession(ctx, sessionSettings, center, managed), modules, { defaultProfile, liepinEntryUrl, accountProfiles, maxConcurrency, ...(only ? { taskTypes: only } : {}),
-    taskProfile: taskId => taskProfiles.profile(taskId),
+  const worker = new BeaconRunner(center, browser, dshSession(ctx, sessionSettings, resolveSessionDirectory, center, managed, taskModels), modules, { get defaultProfile() { return defaultProfile; }, liepinEntryUrl, accountProfiles, maxConcurrency, ...(only ? { taskTypes: only } : {}),
+    taskProfile: taskId => bindings.profile(taskId),
     onIdle(taskRan) { if (taskRan) wake(); } });
+  const updates = updateCheck(endpoint, resolveToken, worker, config.updateProfile, config.updatePolicy ?? 'auto');
   // Read by the local panel; the queue loop refreshes the browser state.
   const view: { browser: NativePresence['browser'] } = { browser: 'offline' };
   // The panel is a read-only status board: what this device registered, and the
   // tasks the center handed it. Nothing here claims or steers execution.
   const panelState = () => ({
     plugin: { id: 'beacon.dsh', version: pluginVersion, endpoint: endpoint.hostname },
+    update: updates.state,
     browser: view.browser,
     accounts: accountIds,
     maxConcurrency,
@@ -221,20 +308,37 @@ export function apply(ctx: DshHost, config: Config) {
     tasks: modules.catalog(readyContext, only).map(row => {
       const module = modules.module(row.id);
       // The panel shows one version per task: the current one. History stays in the registry.
-      return { id: row.id, currentVersion: row.currentVersion, ready: row.ready,
+      return { id: row.id, currentVersion: row.currentVersion, ready: row.readyVersions.includes(row.currentVersion),
         tool: module ? { name: module.session.toolName, description: module.session.toolDescription } : null,
         defaultInstruction: module ? module.session.instruction('<任务编号>') : null,
         // Read-only: the script comes from the center and is shown as received.
         script: worker.script(row.id),
         // Editable: the only part Beacon cannot know about this machine.
-        profile: taskProfiles.profile(row.id) ?? null,
-        effectiveProfile: taskProfiles.profile(row.id) ?? defaultProfile ?? null,
-        // 只读：任务对话开在哪个工作区，以及本机的续接策略。
-        sessionDirectory: sessionDirectory(sessionSettings, row.id),
-        sessionPolicy: sessionSettings.policy };
+        profile: bindings.profile(row.id) ?? null,
+        effectiveProfile: bindings.profile(row.id) ?? defaultProfile ?? null,
+        // 任务对话开在哪个工作区：面板可改，来源标注 local / config / default。
+        sessionDirectory: resolveSessionDirectory(row.id),
+        sessionDirectorySource: bindings.sessionDirectory(row.id) ? "local"
+          : sessionSettings.directories[row.id] ? "config" : "default",
+        sessionPolicy: sessionSettings.policy,
+        // 只读：这个任务会走哪几步、表单里按什么规则判断
+        flow: module?.panel?.workflow ?? null,
+        logic: module?.panel?.logic ?? null,
+        lastDecision: row.id === 'liepin_job_post' ? readPostingDecision(
+          join(posting?.workspace ?? homedir(), 'data', 'runs', 'publish-last.json')) : null };
     }),
+    // 上架用的脚本在哪、是哪一版：面板直接列出来，避免「跑的不是这一份」
+    postingScripts: readPostingScripts(join(dirname(fileURLToPath(import.meta.url)), 'vendor')),
+    /* 上架输入：中台能随任务下发岗位时用参数，否则读本地队列。
+     * 中台上传 JD 的能力还没就绪，现在实际走的是本地这条。 */
+    postingInput: {
+      preferred: 'center',
+      fallback: 'local',
+      queue: readPostingQueue(posting?.queueFile ?? join(homedir(), '.dsh', 'beacon', 'posting', 'queue.json')),
+    },
     defaultProfile: defaultProfile ?? null,
     sessionDirectory: sessionSettings.defaultDirectory,
+    sessionDirectories: { ...sessionSettings.directories },
     sessionPolicy: sessionSettings.policy,
     profilesFile: taskProfilesFile,
     active: worker.claims(),
@@ -243,6 +347,7 @@ export function apply(ctx: DshHost, config: Config) {
   ctx.tools.register({ name: 'beacon_claim_next', parameters: {}, output: textOutput, timeoutMs: 60_000,
     description: '用户明确说「领取 Beacon 下一单」时调用一次。返回任务编号，或提示设备忙、浏览器离线或无单。任务在专用会话执行。',
     async execute() {
+      if (updates.state.paused) return '插件正在升级或等待重启，暂停领取。';
       const result = await worker.take('manual');
       if (result.status === 'started') return '已领取 Beacon 任务 ' + result.task_id + '。任务已交给专用会话。';
       return { busy: '本机正在处理 Beacon 任务，请稍后再领。', empty: '当前没有可领取的 Beacon 任务。',
@@ -284,13 +389,25 @@ export function apply(ctx: DshHost, config: Config) {
             if (available.length && !available.includes(profile.trim())) {
               throw new Error('本机没有这个 Ego Profile：' + profile.trim());
             }
-            await taskProfiles.set(id, profile.trim());
+            await bindings.setProfile(id, profile.trim());
             return { kind: 'success' as const, text: JSON.stringify(panelState()) };
           }
           if (request.op === 'reset_task_profile') {
             const { id } = request as { id?: string };
             if (!id || !known.includes(id)) throw new Error('未注册的任务：' + String(id));
-            await taskProfiles.reset(id);
+            await bindings.resetProfile(id);
+            return { kind: 'success' as const, text: JSON.stringify(panelState()) };
+          }
+          if (request.op === 'set_session_directory') {
+            const { id, directory } = request as { id?: string; directory?: string };
+            if (!id || !known.includes(id)) throw new Error('未注册的任务：' + String(id));
+            await bindings.setSessionDirectory(id, String(directory ?? "").trim());
+            return { kind: 'success' as const, text: JSON.stringify(panelState()) };
+          }
+          if (request.op === 'reset_session_directory') {
+            const { id } = request as { id?: string };
+            if (!id || !known.includes(id)) throw new Error('未注册的任务：' + String(id));
+            await bindings.resetSessionDirectory(id);
             return { kind: 'success' as const, text: JSON.stringify(panelState()) };
           }
           return { kind: 'error' as const, text: '未知操作：' + String(request.op) };
@@ -318,7 +435,7 @@ export function apply(ctx: DshHost, config: Config) {
       try {
         do {
           again = false;
-          while (!lifetime.signal.aborted && (await worker.take('automatic')).status === 'started') continue;
+          while (!updates.state.paused && !lifetime.signal.aborted && (await worker.take('automatic')).status === 'started') continue;
         } while (again && !lifetime.signal.aborted);
       } finally { draining = false; }
     }
@@ -328,10 +445,18 @@ export function apply(ctx: DshHost, config: Config) {
       try {
         if (Date.now() - probedAt >= 10_000) {
           const profiles = await browser.profiles(lifetime.signal).catch((): string[] => []);
-          const configured = [defaultProfile, ...Object.values(accountProfiles).map(row => row.profile)].filter(Boolean);
+          if (!defaultProfile && !accountIds.length && profiles.length === 1) defaultProfile = profiles[0];
+          const configured = [defaultProfile, ...Object.values(accountProfiles).map(row => row.profile),
+            ...modules.catalog(readyContext, only).map(row => bindings.profile(row.id))].filter(Boolean);
           browserState = !profiles.length ? 'offline' : configured.some(profile => profiles.includes(profile!)) ? 'ready' : 'unconfigured';
           view.browser = browserState;
           probedAt = Date.now();
+        }
+        const next = modules.supported(readyContext, only);
+        if (JSON.stringify(next) !== JSON.stringify(supported)) {
+          await center.refreshCapabilities(next, lifetime.signal);
+          supported = next;
+          wake();
         }
         const ordinary_running = ctx.agents.list().filter(agent => agent.status === 'running' && !managed.has(agent.session.id)).length;
         let observed_session;
@@ -390,17 +515,20 @@ export function apply(ctx: DshHost, config: Config) {
       unregisterPosting = ctx.tools.register(definition, options);
     }
     wake = () => { if (draining) again = true; else void drain(); };
+    const updateTimer = setInterval(() => void updates.check(lifetime.signal), 300_000);
+    updateTimer.unref();
     const timer = setInterval(wake, 10_000);
     const statusTimer = setInterval(() => { void publishPresence(); }, watch?.actionTrace || watch?.postingProgress || journal ? 2_000 : 10_000);
     timer.unref();
     statusTimer.unref();
-    wake();
+    void updates.check(lifetime.signal).then(() => wake());
     void publishPresence();
     return async () => {
       lifetime.abort();
       unregisterPosting?.();
       clearInterval(timer);
       clearInterval(statusTimer);
+      clearInterval(updateTimer);
       wake = () => {};
       await worker.stop();
       await center.close();

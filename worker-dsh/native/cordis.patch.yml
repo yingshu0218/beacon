@@ -1,4 +1,6 @@
 - insert:
     - id: beacon-native
       name: '@beacon/dsh-plugin'
-      config: {}
+      config:
+        endpoint: 'https://test.fpigeon.fun/api/v1/mcp'
+        autoEnroll: true

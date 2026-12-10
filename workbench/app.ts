@@ -1,4 +1,4 @@
-import { ApiFailure, endSession, loadExecutorOverview, readSession, type Device, type ExecutorOverview, type WebSession } from './api.ts';
+import { pluginStatus, approveDevice, publishRelease, loadDeviceManagement, type DeviceManagement, ApiFailure, endSession, loadExecutorOverview, readSession, type Device, type ExecutorOverview, type WebSession } from './api.ts';
 import { taskViews } from './tasks.ts';
 import { legacyPostingNodes, locateFlowStep, observationActionNodes, postingNodes, refreshActionClocks, renderActionDetails, renderActionFlow, tracedActionNodes } from './action-flow.ts';
 
@@ -100,16 +100,27 @@ function overview(rows: Device[]) {
     + '</div></div></div><div class="ov-kpis fleet-metrics">' + metrics + '</div>'
     + '<div class="section-title"><h2>AI 员工</h2><a href="#employees">查看全部</a></div>' + roster(rows, false) + '</section>';
 }
-function executorTable(rows: Device[], connectorVersion: string | null) {
+function executorTable(rows: Device[], connectorVersion: string | null, management?: DeviceManagement) {
+  const pending = management?.devices.map(device =>
+    '<tr><td>' + escapeText(device.name) + '</td><td>' + escapeText(device.platform) + '</td><td>'
+    + escapeText(time(device.created_at)) + '</td><td><button class="btn" data-approve-device="'
+    + escapeText(device.id) + '">批准接入</button></td></tr>').join('');
+  const controls = management ? '<div class="section-title"><h2>正式版本 · '
+    + escapeText(management.target ?? '尚未发布')
+    + (management.minimum ? ' · 最低版本 ' + escapeText(management.minimum) : '') + '</h2><label class="btn">上传签名清单'
+    + '<input type="file" accept=".json" data-release hidden></label></div>'
+    + (pending ? '<div class="panel executor-panel"><table class="tbl"><thead><tr><th>待审批设备</th>'
+      + '<th>系统</th><th>申请时间</th><th>操作</th></tr></thead><tbody>' + pending + '</tbody></table></div>' : '') : '';
   const capabilities = (row: Device) => row.supported_task_types?.map(s =>
     escapeText(s.id + ' v' + s.version) + (s.ready ? ' · 就绪' : ' · 待配置')).join('<br>') || '—';
   const body = rows.map(row => '<tr><td>' + escapeText(row.name) + '</td><td><span class="badge-soft">' + escapeText(row.kinds.join(' · '))
     + '</span></td><td><span class="ec-st" data-s="' + row.status + '"><i></i>' + (row.status === 'online' ? '在线' : '离线')
-    + '</span></td><td>' + escapeText(row.plugin_version ?? '未上报') + '</td><td>' + capabilities(row) + '</td><td>'
+    + '</span></td><td>' + escapeText(row.plugin_version ?? '未上报')
+    + '<br>' + escapeText(pluginStatus(row.plugin_version, management)) + '</td><td>' + capabilities(row) + '</td><td>'
     + (row.protocol_version ? row.max_concurrency ?? '不设限' : '1') + '</td><td class="mono">'
     + escapeText(time(row.last_heartbeat_at)) + '</td><td class="mono">' + escapeText(row.id) + '</td></tr>').join('');
   return '<section class="page">' + heading('执行器', '中台连接器版本 · ' + (connectorVersion ? 'v' + connectorVersion : '暂不可用'))
-    + '<div class="panel executor-panel"><table class="tbl"><thead><tr><th>机器名</th><th>执行器类型</th><th>状态</th><th>Beacon 插件版本</th>'
+    + controls + '<div class="panel executor-panel"><table class="tbl"><thead><tr><th>机器名</th><th>执行器类型</th><th>状态</th><th>Beacon 插件版本</th>'
     + '<th>任务能力</th><th>并发上限</th><th>最近确认</th><th>执行器 ID</th></tr></thead>'
     + '<tbody>' + body + '</tbody></table>' + (rows.length ? '' : empty('尚无已接入设备', '在本机 DSH 中启用 Beacon MCP 服务后，设备会显示在这里。')) + '</div></section>';
 }
@@ -165,9 +176,9 @@ function observedDetail(device: Device | undefined, requested?: string) {
     ${run ? renderActionDetails(tracedActionNodes(run, run === live)) : ''}</section>`;
 }
 
-function content(page: string, { executors: rows, connectorVersion }: ExecutorOverview) {
+function content(page: string, { executors: rows, connectorVersion, management }: ExecutorOverview) {
   if (page === 'overview') return overview(rows);
-  if (page === 'executors') return executorTable(rows, connectorVersion);
+  if (page === 'executors') return executorTable(rows, connectorVersion, management);
   if (page === 'employees') {
     const [, observed, run] = location.hash.split('/');
     if (observed) return observedDetail(rows.find(row => row.id === observed), run);
@@ -236,12 +247,42 @@ main.addEventListener('change', event => {
   if (device) location.hash = `employees/${device}${event.target.value ? '/' + event.target.value : ''}`;
 });
 
+main.addEventListener('click', async event => {
+  const button = (event.target as Element).closest<HTMLButtonElement>('[data-approve-device]');
+  if (!button || !session) return;
+  const id = button.dataset.approveDevice!;
+  const name = button.closest('tr')?.cells[0]?.textContent;
+  if (!window.confirm('允许设备 ' + name + ' 接入当前工作台并领取任务？')) return;
+  button.disabled = true;
+  try { await approveDevice(clientId, id); await refresh(); }
+  catch (error) { window.alert(error instanceof ApiFailure ? error.message : '批准失败，请重试'); }
+  finally { button.disabled = false; }
+});
+
+main.addEventListener('change', async event => {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || !input.matches('[data-release]') || !session) return;
+  const file = input.files?.[0];
+  if (!file) return;
+  const version = generation;
+  try {
+    if (file.size > 16384) throw new Error();
+    const envelope = JSON.parse(await file.text());
+    const target = JSON.parse(envelope.payload).version;
+    if (version !== generation || !window.confirm('将当前工作台的正式版本设为 ' + target + '？')) return;
+    await publishRelease(clientId, envelope);
+    await refresh();
+  } catch (error) { window.alert(error instanceof ApiFailure ? error.message : '请检查签名清单格式和发布服务配置'); }
+  finally { input.value = ''; }
+});
+
 async function refresh() {
   const version = generation;
   if (!session || reading === version) return;
   reading = version;
   try {
     const result = await loadExecutorOverview({ clientId });
+    if (version === generation && route() === 'executors') result.management = await loadDeviceManagement(clientId);
     if (version !== generation) return;
     if (error || JSON.stringify(result) !== JSON.stringify(executorOverview)) {
       error = ''; executorOverview = result; render();

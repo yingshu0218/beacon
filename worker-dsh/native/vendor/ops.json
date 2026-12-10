@@ -1,0 +1,53 @@
+{
+  "name": "ego-ops",
+  "version": "1.0.0",
+  "updatedAt": "2026-12-10",
+  "purpose": "浏览器自动化任务的动作词汇表。业务脚本只能从这些原语编排，不再自己发明动作。",
+  "principle": "一个原语 = 一个人肉眼可观察的动作；组合动作（下拉选择、勾选、新增企业）由业务脚本用原语拼。",
+  "timing": {
+    "moveSteps": [2, 4],
+    "moveGapMs": [30, 80],
+    "gapMs": [250, 900],
+    "typeDelayMs": [50, 110],
+    "typeCharLimit": 120,
+    "scrollStepPx": 700,
+    "scrollSteps": 3,
+    "scrollGapMs": 260,
+    "holdMs": [120, 400],
+    "retries": 2
+  },
+  "evidence": {
+    "click": "page.mouse.click 产生 isTrusted=true 的 mousemove/mousedown/click，detail=1；el.click() 为 false 且 clientX=0",
+    "keyboard": "keyboard.insertText 产生 1 个 trusted input；keyboard.type 逐字 trusted；setter+dispatchEvent('input') 为 false",
+    "wheel": "mouse.wheel(0,600) 产生 8 个 trusted wheel 事件，速度 25.8→68→96→110→110→96→68→25.8",
+    "limits": "ego 没有浏览器后退/前进，只有 goto 与 reload"
+  },
+  "ops": [
+    { "id": "open", "group": "navigate", "summary": "打开网址", "params": ["url", "waitUntil?"], "pass": "URL 已切换且加载状态达标" },
+    { "id": "reload", "group": "navigate", "summary": "刷新当前页", "params": ["waitUntil?"], "pass": "加载状态达标" },
+    { "id": "waitFor", "group": "navigate", "summary": "等条件成立", "params": ["locator|url|text|ms", "timeoutMs"], "pass": "条件在超时内成立" },
+    { "id": "read", "group": "read", "summary": "读元素文本/值/属性/数量/可见性", "params": ["locator", "what", "attr?"], "pass": "定位到元素并取到值" },
+    { "id": "snapshot", "group": "read", "summary": "读页面结构化快照", "params": [], "pass": "返回可解析的页面结构" },
+    { "id": "screenshot", "group": "read", "summary": "截图取证", "params": ["path", "fullPage?"], "pass": "文件已写入" },
+    { "id": "evaluate", "group": "read", "summary": "在页面内执行只读取值", "params": ["fn", "arg"], "pass": "返回 JSON 值" },
+    { "id": "click", "group": "pointer", "summary": "点击元素中心", "params": ["locator", "force?"], "pass": "元素可见可用未遮挡且已执行点击" },
+    { "id": "dblclick", "group": "pointer", "summary": "双击", "params": ["locator"], "pass": "元素可见可用未遮挡且双击已下发" },
+    { "id": "hover", "group": "pointer", "summary": "悬停", "params": ["locator", "holdMs?"], "pass": "指针停在元素中心" },
+    { "id": "scroll", "group": "pointer", "summary": "滚轮滚动到元素/底部/指定距离", "params": ["to|by", "steps?"], "pass": "滚动后目标进入视区" },
+    { "id": "drag", "group": "pointer", "summary": "从一个点拖到另一个点", "params": ["from", "to", "steps?"], "pass": "按下-移动-抬起完整" },
+    { "id": "type", "group": "input", "summary": "输入文本", "params": ["locator", "text", "mode?", "clear?"], "pass": "回读值等于写入值" },
+    { "id": "press", "group": "input", "summary": "按键或组合键", "params": ["keys"], "pass": "按键事件已下发" },
+    { "id": "upload", "group": "input", "summary": "给文件输入框选文件", "params": ["locator", "files"], "pass": "文件已挂载" },
+    { "id": "dialog", "group": "input", "summary": "接受或关闭浏览器弹窗", "params": ["action"], "pass": "弹窗已处理" },
+    { "id": "pause", "group": "pace", "summary": "随机停顿", "params": ["ms|[min,max]"], "pass": "已按区间等待完毕" },
+    { "id": "openSpace", "group": "space", "summary": "开任务空间", "params": ["name", "profileId?"], "pass": "拿到 spaceId" },
+    { "id": "closeSpace", "group": "space", "summary": "收任务空间", "params": ["task"], "pass": "空间已结束" },
+    { "id": "tabs", "group": "space", "summary": "列出任务空间内的页面", "params": ["task"], "pass": "返回页面列表" }
+  ],
+  "notPrimitives": {
+    "下拉选择": "click 开 → type 过滤 → read 选项 → click 选项 → read 回读",
+    "勾选": "click 复选框中心 → read checked",
+    "读列表": "read 取全部匹配",
+    "风控检测": "read 页面关键区域 + 判断"
+  }
+}

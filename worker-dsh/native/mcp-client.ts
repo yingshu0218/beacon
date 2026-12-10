@@ -11,7 +11,7 @@ import type { NativeCenter } from './runner.ts';
 const uri = 'beacon://queue';
 const owner = (task: Claim) => ({ task_id: task.id, claim_id: task.claim_id });
 const timeout = 12_000;
-export const pluginVersion = '1.5.0';
+export const pluginVersion = '1.23.0';
 /** Bounded retry budget for one call: rides out a short link loss instead of dropping the write. */
 export const retryPolicy = { attempts: 4, baseDelayMs: 400, factor: 3, maxDelayMs: 3_000 } as const;
 export interface RetryOption { attempts?: number; baseDelayMs?: number }
@@ -42,6 +42,12 @@ export class BeaconMcpClient implements NativeCenter {
       attempts: Math.max(1, Math.trunc(retry.attempts ?? retryPolicy.attempts)),
       baseDelayMs: Math.max(0, Math.trunc(retry.baseDelayMs ?? retryPolicy.baseDelayMs)),
     };
+  }
+
+  async refreshCapabilities(types: NativeRegistration['supported_task_types'], signal: AbortSignal) {
+    await this.call('beacon_register', { ...this.registration, plugin_version: pluginVersion,
+      supported_task_types: types }, signal);
+    this.registration.supported_task_types = types;
   }
 
   private async connect() {
