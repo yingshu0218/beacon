@@ -75,18 +75,16 @@ test('插件源码不得写死任何本机路径', async t => {
   }
 });
 
-test('四个任务模块都要注册，聊天与筛选不能丢', async () => {
+test('三个任务模块都要注册：上架、筛选、聊天', async () => {
   const { ModuleRegistry } = await import('../worker-dsh/native/registry.ts');
-  const { liepinModule } = await import('../worker-dsh/native/liepin.ts');
   const { createPostingModule } = await import('../worker-dsh/native/posting.ts');
   const { createScreeningModule } = await import('../worker-dsh/native/screening.js');
   const { createChatModule } = await import('../worker-dsh/native/chat.js');
   const registry = new ModuleRegistry()
-    .register(liepinModule)
     .register(createPostingModule({}))
     .register(createScreeningModule({}))
     .register(createChatModule({}));
   // slots() 带版本号（同一任务有多个版本），只看任务 id 去重
   const ids = [...new Set(registry.slots().map(ref => ref.split('@')[0]))].sort();
-  assert.deepEqual(ids, ['liepin_access_check', 'liepin_chat_followup', 'liepin_job_post', 'liepin_screening'].sort());
+  assert.deepEqual(ids, ['liepin_chat_followup', 'liepin_job_post', 'liepin_screening'].sort());
 });

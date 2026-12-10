@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import type { Completion, NativePresence } from '../../task-center/model.ts';
 import type { ObservedActionRun, PostingProgress } from '../../task-center/native-observation.d.ts';
 import { assertRunnableCommand, EgoBrowser, resolveEgoCommand } from './ego.ts';
-import { defaultLiepinEntry, liepinEntry, liepinModule } from './liepin.ts';
+import { defaultLiepinEntry, liepinEntry } from './liepin.ts';
 import { createScreeningModule, defaultScreeningWorkspace } from './screening.js';
 import { createChatModule, defaultChatWorkspace } from './chat.js';
 import { createPostingModule, readPostingConfig } from './posting.ts';
@@ -260,7 +260,7 @@ export function apply(ctx: DshHost, config: Config) {
     taskModels[taskType] = parsed;
   }
   // Composition root: every task module registers here. Adding a task type is one entry.
-  const modules = new ModuleRegistry().register(liepinModule).register(createPostingModule({ config: posting }))
+  const modules = new ModuleRegistry().register(createPostingModule({ config: posting }))
     .register(createScreeningModule({ config: screening, command }))
     .register(createChatModule({ config: chat, command }));
   const only = config.taskTypes;

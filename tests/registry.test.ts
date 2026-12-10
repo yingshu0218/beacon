@@ -1,11 +1,22 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ModuleRegistry, parseTaskTypeRef, sessionInstruction } from '../worker-dsh/native/registry.ts';
-import { liepinModule } from '../worker-dsh/native/liepin.ts';
 import type { BeaconModule } from '../worker-dsh/native/registry.ts';
 import type { Claim } from '../task-center/model.ts';
 
 const ready = { defaultProfile: 'Default', accounts: ['acc_a'], entryUrl: 'https://h.liepin.com/job/showlistpage' };
+
+/* 账号核对任务 2026-12-10 下线，这里用同形状的桩模块继续覆盖注册表行为 */
+const liepinModule: BeaconModule = {
+  id: 'liepin_access_check',
+  versions: [1, 2, 3],
+  session: { toolName: 'noop', toolDescription: '', instruction: () => '' },
+  ready(version, context) {
+    if (version === 1) return true;
+    return Boolean((context.defaultProfile && context.entryUrl) || context.accounts.length);
+  },
+  run: async () => ({ outcome: 'succeeded', result: {} }),
+};
 const empty = { accounts: [] as string[] };
 
 function claim(id: string, version: number): Claim {

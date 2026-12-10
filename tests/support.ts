@@ -28,6 +28,9 @@ export async function fixture(t: TestContext, options: { liepinVersion?: 1 | 2 }
   const root = await mkdtemp(join(tmpdir(), 'beacon-test-'));
   const definitions = join(root, 'definitions');
   await cp(new URL('../definitions/', import.meta.url), definitions, { recursive: true });
+  /* 有些测试仍需要「猎聘职位管理核对」这个任务类型做夹具，但它已从中台定义里下线，
+   * 所以只在测试目录保留一份，生产环境不会再注册。 */
+  await cp(new URL('./fixtures/', import.meta.url), definitions, { recursive: true });
   if (options.liepinVersion) {
     for (let version = options.liepinVersion + 1; version <= 3; version++) {
       await rm(join(definitions, 'task-types', `liepin_access_check-v${version}.json`), { force: true });
