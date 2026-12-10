@@ -22,7 +22,7 @@ const tools = {
   beacon_get_jd: { description: '读取指定 JD 草稿，默认最新版本。需要原件时传 include_source。',
     inputSchema: object({ jd_id: text, version: { type: 'integer', minimum: 1 }, include_source: { type: 'boolean' } }, ['jd_id']) },
   beacon_put_content: { description: '下发一份运营数据给本工作台的执行器（聊天话术、职位映射、上架队列）。version 必须递增。',
-    inputSchema: object({ name: { enum: ['chat.jobs', 'chat.reply-templates', 'screening.job-companies', 'posting.queue'] },
+    inputSchema: object({ name: { enum: ['chat.jobs', 'chat.reply-templates', 'screening.job-companies'] },
       version: { type: 'integer', minimum: 1 }, payload: { type: 'string', minLength: 2, maxLength: 512 * 1024 } },
     ['name', 'version', 'payload']) },
   beacon_list_contents: { description: '列出本工作台已下发的运营数据及版本。', inputSchema: object({}, []) },

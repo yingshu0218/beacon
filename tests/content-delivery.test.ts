@@ -6,7 +6,7 @@ import { fixture } from './support.ts';
 const jobs = JSON.stringify({ updatedAt: '2026-12-10', jobs: { 车联网运营专家: { company: '一汽丰田', city: '天津' } } });
 
 test('运营数据名称白名单与大小上限', () => {
-  assert.deepEqual([...contentNames].sort(), ['chat.jobs', 'chat.reply-templates', 'posting.queue', 'screening.job-companies']);
+  assert.deepEqual([...contentNames].sort(), ['chat.jobs', 'chat.reply-templates', 'screening.job-companies']);
   assert.equal(isContentName('chat.jobs'), true);
   assert.equal(isContentName('../../etc/passwd'), false);
   assert.equal(contentLimit, 512 * 1024);

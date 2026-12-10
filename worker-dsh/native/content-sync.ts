@@ -29,7 +29,7 @@ export interface ContentIndex {
 }
 
 /** 数据名只接受中台白名单里的写法，防止写到别的文件 */
-export const contentNames = ['chat.jobs', 'chat.reply-templates', 'screening.job-companies', 'posting.queue'] as const;
+export const contentNames = ['chat.jobs', 'chat.reply-templates', 'screening.job-companies'] as const;
 export type ContentName = typeof contentNames[number];
 
 export function isContentName(value: unknown): value is ContentName {

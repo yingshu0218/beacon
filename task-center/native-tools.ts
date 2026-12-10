@@ -91,7 +91,7 @@ const schemas = {
   beacon_artifact: object({ ...owner, step_id: string, upload_key: uuid,
     png_base64: { type: 'string', minLength: 12, maxLength: encodedLimit } }),
   beacon_content_list: object({}),
-  beacon_content_get: object({ name: { enum: ['chat.jobs', 'chat.reply-templates', 'screening.job-companies', 'posting.queue'] } }),
+  beacon_content_get: object({ name: { enum: ['chat.jobs', 'chat.reply-templates', 'screening.job-companies'] } }),
   beacon_complete: { ...object({ ...owner, outcome: { enum: ['succeeded', 'failed', 'waiting_human'] },
     result: {}, error: { anyOf: [executionError, { type: 'null' }] }, wait_reason: { anyOf: [string, { type: 'null' }] } },
     [...Object.keys(owner), 'outcome']),

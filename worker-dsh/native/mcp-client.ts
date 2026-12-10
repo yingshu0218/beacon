@@ -11,7 +11,7 @@ import type { NativeCenter } from './runner.ts';
 const uri = 'beacon://queue';
 const owner = (task: Claim) => ({ task_id: task.id, claim_id: task.claim_id });
 const timeout = 12_000;
-export const pluginVersion = '1.28.0';
+export const pluginVersion = '1.28.1';
 /** Bounded retry budget for one call: rides out a short link loss instead of dropping the write. */
 export const retryPolicy = { attempts: 4, baseDelayMs: 400, factor: 3, maxDelayMs: 3_000 } as const;
 export interface RetryOption { attempts?: number; baseDelayMs?: number }

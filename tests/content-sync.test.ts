@@ -23,7 +23,7 @@ function centerWith(rows: Record<string, { version: number; payload: unknown }>)
 test('数据名白名单与落地路径', () => {
   assert.equal(isContentName('chat.jobs'), true);
   assert.equal(isContentName('../../x'), false);
-  assert.deepEqual([...contentNames], ['chat.jobs', 'chat.reply-templates', 'screening.job-companies', 'posting.queue']);
+  assert.deepEqual([...contentNames], ['chat.jobs', 'chat.reply-templates', 'screening.job-companies']);
   assert.equal(contentFile('/s', 'chat.jobs'), join('/s', 'chat.jobs.json'));
   assert.throws(() => contentFile('/s', 'evil'), /未知的运营数据/);
 });

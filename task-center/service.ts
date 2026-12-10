@@ -51,7 +51,7 @@ async function transition(repo: Repository, task: TaskRow, to: Status, actor: Ac
 }
 
 /* 中台下发给执行器的运营数据：只允许这几类，避免变成任意文件仓库 */
-export const contentNames = ['chat.jobs', 'chat.reply-templates', 'screening.job-companies', 'posting.queue'] as const;
+export const contentNames = ['chat.jobs', 'chat.reply-templates', 'screening.job-companies'] as const;
 export type ContentName = typeof contentNames[number];
 export const contentLimit = 512 * 1024;
 
