@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process';
 import { readFile, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { egoLaunchEnv } from './ego.ts';
 
@@ -45,9 +45,10 @@ function messageOf(error) {
 }
 
 /** 把一个 op 渲染进 vendor 脚本：工作区与参数都随脚本送进去，不落临时文件。 */
-export function renderScreeningScript(template, workspace, op) {
+export function renderScreeningScript(template, workspace, op, scriptsDirectory) {
     return template
         .replaceAll('__BEACON_WORKSPACE__', workspace)
+        .replaceAll('__BEACON_SCRIPTS_URL__', pathToFileURL(scriptsDirectory ?? dirname(fileURLToPath(import.meta.url)) + '/vendor').href)
         .replaceAll('__BEACON_OP__', JSON.stringify(op ?? {}));
 }
 
@@ -74,7 +75,7 @@ export function createScreeningModule({ config, command } = {}) {
 
     async function runOp(op, signal) {
         const template = await readFile(join(pluginDirectory, 'vendor', 'screen-flow.js'), 'utf8');
-        const script = renderScreeningScript(template, workspace, op);
+        const script = renderScreeningScript(template, workspace, op, pluginDirectory + '/vendor');
         return new Promise(resolveRun => {
             let settled = false;
             let stdout = '';

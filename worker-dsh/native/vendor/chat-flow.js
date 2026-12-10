@@ -15,7 +15,9 @@ const fs = await import("node:fs/promises");
 const path = await import("node:path");
 const crypto = await import("node:crypto");
 const ROOT = "__BEACON_WORKSPACE__";
-const { humanClick, humanDelay } = await import(`file://${ROOT}/ego-kit/human.js`);
+/* 拟人动作层随插件发布：这里指向插件包的 vendor 目录 */
+const SCRIPTS = "__BEACON_SCRIPTS_URL__";
+const { humanClick, humanDelay } = await import(`${SCRIPTS}/human.js`);
 
 const cfg = __BEACON_OP__;
 const OP = cfg.op;

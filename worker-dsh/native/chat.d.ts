@@ -2,7 +2,7 @@
  * 这里只给 TS 一个最小契约，避免为了引它们把整个工程切到 allowJs。 */
 import type { BeaconModule } from './registry.ts';
 
-export function renderChatScript(template: string, workspace: string, op: unknown): string;
+export function renderChatScript(template: string, workspace: string, op: unknown, scriptsDirectory?: string): string;
 export function createChatModule(options?: { config?: { workspace?: string; timeoutMs?: number }; command?: string }): BeaconModule;
 export const chatWorkflow: { id: string; label: string; description: string }[];
 export const defaultChatWorkspace: () => string;

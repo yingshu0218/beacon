@@ -4,8 +4,10 @@
  */
 const fs = await import("node:fs/promises");
 const ROOT = "__BEACON_WORKSPACE__";
-const { humanClick, humanClickLocator, humanDelay } = await import(`file://${ROOT}/ego-kit/human.js`);
-const { resolve } = await import(`file://${ROOT}/ego-kit/locate.js`);
+/* 拟人动作层随插件发布：这里指向插件包的 vendor 目录 */
+const SCRIPTS = "__BEACON_SCRIPTS_URL__";
+const { humanClick, humanClickLocator, humanDelay } = await import(`${SCRIPTS}/human.js`);
+const { resolve } = await import(`${SCRIPTS}/locate.js`);
 
 const cfg = __BEACON_OP__;
 const COMPANIES = await fs.readFile(`${ROOT}/data/screening/job-companies.json`, "utf8")

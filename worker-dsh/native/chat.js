@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process';
 import { readFile, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { egoLaunchEnv } from './ego.ts';
 
 const pluginDirectory = dirname(fileURLToPath(import.meta.url));
@@ -46,9 +46,10 @@ function messageOf(error) {
     return String(error?.message ?? error);
 }
 
-export function renderChatScript(template, workspace, op) {
+export function renderChatScript(template, workspace, op, scriptsDirectory) {
     return template
         .replaceAll('__BEACON_WORKSPACE__', workspace)
+        .replaceAll('__BEACON_SCRIPTS_URL__', pathToFileURL(scriptsDirectory ?? dirname(fileURLToPath(import.meta.url)) + '/vendor').href)
         .replaceAll('__BEACON_OP__', JSON.stringify(op ?? {}));
 }
 
@@ -75,7 +76,7 @@ export function createChatModule({ config, command } = {}) {
 
     async function runOp(op, signal) {
         const template = await readFile(join(pluginDirectory, 'vendor', 'chat-flow.js'), 'utf8');
-        const script = renderChatScript(template, workspace, op);
+        const script = renderChatScript(template, workspace, op, pluginDirectory + '/vendor');
         return new Promise(resolveRun => {
             let settled = false;
             let stdout = '';
