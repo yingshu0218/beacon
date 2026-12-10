@@ -171,3 +171,10 @@ multipart 表单包含 `executor_id`、`claim_id`、`kind`、`file`。响应为 
 - 上架脚本提交后、等待平台结果前报告 `confirming`，此时 `phase: posted`、`state: running`，岗位数保持不变。平台明确确认后报告 `posted` 并结束核验计时。核验阶段遇风控时，区间的 `after: posted` 将红卡放在核验卡之后，恢复时须先用 `confirming` 恢复核验。仅当前实际执行的一个节点播放动效；风控待人工、决策与完成态使用静态状态。
 - 上架暂时执行失败后，只读复查若实际发现平台验证码或安全限制，允许单独追加 `risk_control`。此事件记录复查时刻并开始人工等待，已结束的执行区间保留原结束时间。
 - 已批准的本机会话可配置 `observeSession.postingJournal`，限定一个常规 JSONL 文件、批次 UUID 及已核对的历史完成数。脚本持久化连续 `seq`、`run_key`、`position`、可选 `total`、`event`、`occurred_at`。插件逐条校验、按序上报并在收到 MCP 确认后推进；断线重传保留原时间，启动时可从该文件恢复。启用该文件后，该会话的阶段以脚本事件为准。`posting_history` 可携带最多 12 条批次内已确认的历史岗位快照。原始文件和本机批次标识留在设备。
+
+## 入口 Agent 上传职位 JD
+
+沿用入口 MCP 的客户管理凭据。中台用确定性规则解析，不调用模型。上传不创建或发起执行单。
+- beacon_upload_jd 传 text（最多 100000 个 UTF-16 代码单元）或 docx_base64（原件最多 3 MiB）之一。成功返回 jd_id、version、status=draft、format、sha256、创建时间和结构化字段。重复上传返回原版本。明确指定本工作台的 jd_id 可追加新版本；原件已属另一档案时返回 409。无效输入返回 422。
+- beacon_list_jds 按档案 ID 倒序返回最新版本摘要，limit 默认 20，最多 100，before 使用上一页 next_before。
+- beacon_get_jd 按 jd_id 读取最新草稿或指定 version。只有显式 include_source=true 才附带 source（text 或 docx_base64）。越权与不存在均返回 404。

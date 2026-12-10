@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { parseJd, type JdInput, type JdQuery } from './jd.ts';
 import { compareVersions } from '../worker-dsh/native/plugin-release.ts';
 import type { Config, WorkerIdentity } from './config.ts';
 import { type ExecutionBoardRow, type Repository, Store } from './storage/store.ts';
@@ -55,6 +57,31 @@ export class TaskService {
   constructor(store: Store, config: Config, clock: () => Date) {
     this.store = store; this.config = config; this.clock = clock;
   }
+  uploadJd(client: string, input: JdInput) {
+    const snapshot = parseJd(input);
+    const format = input.text === undefined ? 'docx' : 'text';
+    const bytes = input.text === undefined ? Buffer.from(input.docx_base64!, 'base64') : Buffer.from(input.text);
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    return this.store.write(async repo => {
+      await repo.activeClient(client);
+      return repo.saveJd(client, input.jd_id, snapshot, { format, sha256, content: bytes.toString('base64') }, this.clock().toISOString());
+    });
+  }
+
+  getJd(client: string, query: JdQuery) {
+    return this.store.read(async repo => {
+      await repo.activeClient(client);
+      return repo.getJd(client, query);
+    });
+  }
+
+  listJds(client: string, query: { limit?: number; before?: string }) {
+    return this.store.read(async repo => {
+      await repo.activeClient(client);
+      return repo.listJds(client, query.limit ?? 20, query.before);
+    });
+  }
+
   async create(client: string, input: CreateTask, entry: 'api' | 'mcp' = 'api') {
     if (client !== input.client_id) throw forbidden();
     return this.store.write(async repo => {

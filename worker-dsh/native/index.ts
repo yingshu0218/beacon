@@ -15,6 +15,8 @@ import { createPostingModule, readPostingConfig } from './posting.ts';
 import { BeaconMcpClient, pluginVersion } from './mcp-client.ts';
 import { ModuleRegistry, parseTaskTypeRef, sessionInstruction } from './registry.ts';
 import { createProfileProbe } from './profile-probe.ts';
+import { createEgoProbe, probeEgoEnvironment } from './environment.ts';
+import { openCredentialStore, validToken } from './credential-store.ts';
 import { openTaskBindings, validProfile } from './task-bindings.ts';
 import { readPostingDecision, readPostingQueue, readPostingScripts } from './posting-scripts.ts';
 import { defaultSessionDirectory, readSessionSettings, sessionDirectory, sessionPlan, type SessionSettings } from './session-plan.ts';
@@ -99,6 +101,8 @@ interface Config {
   taskTypes?: string[];
   /** Where task → Ego Profile bindings live; defaults to `<home>/.dsh/beacon/task-profiles.json`. */
   taskProfilesFile?: string;
+  /** 面板里填的中台令牌存哪；默认 `<home>/.dsh/beacon/credential.json`。 */
+  credentialFile?: string;
 }
 
 const textOutput = { schema: { type: 'string' as const }, render: (_args: unknown, value: string) => [{ type: 'text' as const, text: value }] };
@@ -215,6 +219,11 @@ export function apply(ctx: DshHost, config: Config) {
   const browser = new EgoBrowser(command);
   // One probe shared by the panel and the binding check; Ego CLI spawns are not free.
   const probeProfiles = createProfileProbe(signal => browser.profiles(signal));
+  /* ego 环境探测：面板要能回答「这台机器装了没有、什么版本」，缓存 10 秒避免重复拉进程。 */
+  const probeEgo = createEgoProbe(async () => probeEgoEnvironment({ command: config?.egoCommand }));
+  const credentialFile = config.credentialFile ?? join(homedir(), '.dsh', 'beacon', 'credential.json');
+  if (!isAbsolute(credentialFile) || !credentialFile.endsWith('.json')) throw new Error('Beacon 令牌文件路径无效');
+  const credentialStore = openCredentialStore(credentialFile);
   let defaultProfile = typeof config.egoProfileId === 'string' ? config.egoProfileId.trim() || undefined : undefined;
   const liepinEntryUrl = config.liepinEntryUrl ?? defaultLiepinEntry;
   const maxConcurrency = config.maxConcurrency ?? null;
@@ -280,7 +289,15 @@ export function apply(ctx: DshHost, config: Config) {
   };
   let supported = modules.supported(readyContext, only);
   const enroll = deviceEnrollment(endpoint);
+  /* 令牌来源优先级：面板里填的 > 环境变量/凭据服务 > 自动注册。
+   * 面板值存在本机文件里，改完立即生效，不用重启插件。 */
+  const tokenSource = () => {
+    if (credentialStore.saved(endpoint.href)) return 'panel' as const;
+    return config.autoEnroll ? 'auto' as const : 'env' as const;
+  };
   const resolveToken = async () => {
+    const saved = credentialStore.read(endpoint.href);
+    if (saved) return saved;
     const value = await ctx.credentials.resolve(credentialRef);
     const token = value?.source === 'env' ? value.value : process.env[credentialRef];
     if (token || !config.autoEnroll) return token;
@@ -292,15 +309,51 @@ export function apply(ctx: DshHost, config: Config) {
   const worker = new BeaconRunner(center, browser, dshSession(ctx, sessionSettings, resolveSessionDirectory, center, managed, taskModels), modules, { get defaultProfile() { return defaultProfile; }, liepinEntryUrl, accountProfiles, maxConcurrency, ...(only ? { taskTypes: only } : {}),
     taskProfile: taskId => bindings.profile(taskId),
     onIdle(taskRan) { if (taskRan) wake(); } });
+  /* 环境与 profile 的刷新：ego 探测成功后顺带探一次 profile，
+   * 这样面板打开就能看到「装没装 + 有几个 profile」。失败不覆盖已有成功结果。 */
+  const refreshEnvironment = async (force = false) => {
+    try {
+      const ego = await probeEgo(force);
+      view.ego = ego;
+      if (!ego.found) { view.profiles = { count: 0, ids: [], at: Date.now(), cached: false, error: ego.error }; return ego; }
+      try {
+        const probe = await probeProfiles(force);
+        view.profiles = { count: probe.profiles.length, ids: probe.profiles, at: probe.at, cached: probe.cached };
+      } catch (error) {
+        view.profiles = { count: 0, ids: [], at: Date.now(), cached: false,
+          error: String((error as Error)?.message ?? error) };
+      }
+      return ego;
+    } catch (error) {
+      view.ego = { found: false, path: '', checkedAt: new Date().toISOString(), cached: false, tried: [],
+        error: String((error as Error)?.message ?? error) };
+      return view.ego;
+    }
+  };
+  void refreshEnvironment();
+
   const updates = updateCheck(endpoint, resolveToken, worker, config.updateProfile, config.updatePolicy ?? 'auto');
   // Read by the local panel; the queue loop refreshes the browser state.
-  const view: { browser: NativePresence['browser'] } = { browser: 'offline' };
+  const view: {
+    browser: NativePresence['browser'];
+    ego: Awaited<ReturnType<typeof probeEgo>> | { found: false; path: ''; checkedAt: string; cached: false; tried: string[]; error?: string };
+    profiles: { count: number; ids: string[]; at: number | null; cached: boolean; error?: string } | null;
+  } = {
+    browser: 'offline',
+    ego: { found: false, path: '', checkedAt: '', cached: false, tried: [], error: '尚未检测' },
+    profiles: null,
+  };
   // The panel is a read-only status board: what this device registered, and the
   // tasks the center handed it. Nothing here claims or steers execution.
   const panelState = () => ({
     plugin: { id: 'beacon.dsh', version: pluginVersion, endpoint: endpoint.hostname },
     update: updates.state,
     browser: view.browser,
+    /* 本机环境：ego 装没装、什么版本；profile 探测结果与数量。
+     * 首次打开面板时可能还没探测过，返回 cached:false，前端会触发一次 rescan。 */
+    ego: view.ego,
+    profiles: view.profiles,
+    token: { source: tokenSource(), saved: credentialStore.saved(endpoint.href) },
     accounts: accountIds,
     maxConcurrency,
     ready: supported.some(type => type.ready),
@@ -368,9 +421,26 @@ export function apply(ctx: DshHost, config: Config) {
         try {
           const request = JSON.parse((rawInput ?? '').trim() || '{}') as { op?: string };
           if (request.op === 'get_state') return { kind: 'success' as const, text: JSON.stringify(panelState()) };
+          if (request.op === 'rescan_environment') {
+            await refreshEnvironment(true);
+            return { kind: 'success' as const, text: JSON.stringify(panelState()) };
+          }
+          if (request.op === 'set_token') {
+            const { token } = request as { token?: string };
+            if (!validToken(token)) throw new Error('连接令牌必须是非空的可打印字符，且不含空白');
+            await credentialStore.save(endpoint.href, token);
+            wake();
+            return { kind: 'success' as const, text: JSON.stringify(panelState()) };
+          }
+          if (request.op === 'clear_token') {
+            await credentialStore.clear();
+            wake();
+            return { kind: 'success' as const, text: JSON.stringify(panelState()) };
+          }
           if (request.op === 'list_profiles') {
             try {
               const probe = await probeProfiles(Boolean((request as { force?: boolean }).force));
+              view.profiles = { count: probe.profiles.length, ids: probe.profiles, at: probe.at, cached: probe.cached };
               return { kind: 'success' as const, text: JSON.stringify({ ok: true, ...probe }) };
             } catch (error) {
               return { kind: 'success' as const, text: JSON.stringify({ ok: false, profiles: [], at: Date.now(),

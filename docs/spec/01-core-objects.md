@@ -6,7 +6,7 @@
 - 结构化字段：以 JSON 文本存储。
 - 每张表都有 `created_at`、`updated_at`。
 - `clients.id` 本身标识客户。sites、task_types、executors 为公共表。projects、tasks、task_events、artifacts、accounts 必填 `client_id`，所有读写按客户过滤。
-- 业务实体（线索、候选人、内容）不在本服务内。
+- 除下述职位 JD 档案外，业务实体（线索、候选人、内容）不在本服务内。
 
 ## 第一里程碑要实现的表
 
@@ -132,3 +132,10 @@
 ## 后续阶段的表（现在不实现）
 - decisions：每次判断的输入、结论、置信度、是否被人工改判。
 - flows / flow_runs：流程定义和流程实例。
+
+## 职位 JD 档案
+
+三张表均按 client_id 隔离。原件、不可变版本与档案指针在同一事务写入。
+- job_descriptions 使用 jd_ULID，保存最新 version、title、company 和 city。仅表示待核对的职位草稿。
+- job_documents 使用 doc_ULID，保存 format（text 或 docx）、原件字节的 sha256 和 Base64 内容。按客户、格式及摘要唯一。
+- job_description_versions 使用 jdv_ULID，关联 jd_id、document_id，保存从 1 递增的 version 和解析快照 JSON。每个客户的同一原件仅对应一个版本，历史版本可回读。内部寻访说明和公司简介与公开描述分开保存。

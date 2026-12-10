@@ -1,3 +1,4 @@
+import type { JdQuery } from './jd.ts';
 import { Ajv } from 'ajv';
 import type { FastifyInstance } from 'fastify';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -13,6 +14,13 @@ const template = { task_type_id: text };
 const object = (properties: Record<string, unknown>, required = Object.keys(properties)) =>
   ({ type: 'object' as const, properties, required, additionalProperties: false });
 const tools = {
+  beacon_upload_jd: { description: '上传一份 JD，传 text 或 docx_base64 二选一。按规则返回待核对草稿，区分公开描述与内部寻访信息，保存原件和草稿。指定 jd_id 追加版本。',
+    inputSchema: object({ text: { type: 'string', minLength: 1, maxLength: 100000 },
+      docx_base64: { type: 'string', minLength: 1, maxLength: 4194304 }, jd_id: text }, []) },
+  beacon_list_jds: { description: '分页查询工作台的职位 JD 摘要。', inputSchema: object({
+    limit: { type: 'integer', minimum: 1, maximum: 100 }, before: text }, []) },
+  beacon_get_jd: { description: '读取指定 JD 草稿，默认最新版本。需要原件时传 include_source。',
+    inputSchema: object({ jd_id: text, version: { type: 'integer', minimum: 1 }, include_source: { type: 'boolean' } }, ['jd_id']) },
   beacon_list_templates: { description: '列出 Beacon 任务模板、业务目标和计量单位。可选择包含占位模板。',
     inputSchema: object({ include_drafts: { type: 'boolean' } }, []) },
   beacon_list_projects: { description: '查询当前工作台内的项目，可按任务模板筛选。', inputSchema: object(template, []) },
@@ -31,7 +39,7 @@ const ajv = new Ajv();
 const checks = Object.fromEntries(Object.entries(tools).map(([name, tool]) => [name, ajv.compile(tool.inputSchema)]));
 
 export function registerEntryMcp(app: FastifyInstance, service: TaskService, notify: (client: string, executor: string) => Promise<void>) {
-  app.route({ method: ['POST', 'GET', 'DELETE'], url: '/api/v1/entry/mcp', async handler(req, reply) {
+  app.route({ method: ['POST', 'GET', 'DELETE'], url: '/api/v1/entry/mcp', bodyLimit: 4194304 + 8192, async handler(req, reply) {
     if (req.principal.role !== 'admin' || !req.headers.authorization) throw forbidden();
     if (req.headers.origin) {
       const origin = URL.parse(req.headers.origin);
@@ -41,13 +49,19 @@ export function registerEntryMcp(app: FastifyInstance, service: TaskService, not
     const client = req.principal.clientId;
     const server = new Server({ name: 'beacon-entry', version: '1.0.0' }, { capabilities: { tools: {} } });
     server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: (Object.keys(tools) as Tool[])
-      .map(name => ({ name, ...tools[name], annotations: { readOnlyHint: name.startsWith('beacon_list_') } })) }));
+      .map(name => ({ name, ...tools[name], annotations: { readOnlyHint: name.startsWith('beacon_list_') || name === 'beacon_get_jd' } })) }));
     server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
       if (!Object.hasOwn(tools, params.name)) throw new McpError(ErrorCode.MethodNotFound, '未知 Beacon 入口工具');
       try {
         const args = params.arguments ?? {};
         if (!checks[params.name]!(args)) throw invalid('Beacon 入口工具参数不合法');
         switch (params.name as Tool) {
+          case 'beacon_upload_jd':
+            return toolValue(await service.uploadJd(client, args));
+          case 'beacon_list_jds':
+            return toolValue(await service.listJds(client, args));
+          case 'beacon_get_jd':
+            return toolValue(await service.getJd(client, args as unknown as JdQuery));
           case 'beacon_list_templates': {
             const { task_types } = await service.catalog(client);
             return toolValue({ templates: task_types.filter(row => row.draft ? args.include_drafts === true : row.executor_configured)

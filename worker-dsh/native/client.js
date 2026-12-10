@@ -49,7 +49,27 @@ window.__ModuleLoader__.load({
         sessionSourceConfig: "来自插件配置",
         sessionSourceDefault: "默认目录",
         sessionHint: "任务对话开在哪个工作区",
-        postingScripts: "执行脚本",
+        environment: "本机环境",
+        egoLabel: "Ego 浏览器",
+        egoReady: "可用",
+        egoMissing: "未找到",
+        egoVersion: "版本",
+        egoPath: "路径",
+        egoRuntime: "运行时",
+        egoTried: "已尝试的位置",
+        egoRescan: "重新检测",
+        profilesLabel: "Profile",
+        profileCount: "数量",
+        profileNone: "（未探测到）",
+        tokenLabel: "连接令牌",
+        tokenSourcePanel: "面板填入",
+        tokenSourceEnv: "环境变量",
+        tokenSourceAuto: "自动注册",
+        tokenPlaceholder: "粘贴中台生成的执行器令牌",
+        tokenSave: "保存并重连",
+        tokenClear: "清除",
+        tokenSaved: "令牌已保存，正在重连",
+        tokenInvalid: "令牌格式不正确",
         postingScriptsDeps: "依赖",
         postingScriptsHint: "内置在插件里，不需要配置任何路径；换机器装插件即可",
         scriptEntry: "入口",
@@ -133,7 +153,27 @@ window.__ModuleLoader__.load({
         sessionSourceConfig: "from plugin config",
         sessionSourceDefault: "default folder",
         sessionHint: "Workspace the task conversation opens in",
-        postingScripts: "Script",
+        environment: "Environment",
+        egoLabel: "Ego browser",
+        egoReady: "ready",
+        egoMissing: "not found",
+        egoVersion: "Version",
+        egoPath: "Path",
+        egoRuntime: "Runtime",
+        egoTried: "Tried",
+        egoRescan: "Rescan",
+        profilesLabel: "Profiles",
+        profileCount: "Count",
+        profileNone: "(none detected)",
+        tokenLabel: "Connection token",
+        tokenSourcePanel: "entered here",
+        tokenSourceEnv: "environment",
+        tokenSourceAuto: "auto-enrolled",
+        tokenPlaceholder: "Paste the executor token from Beacon",
+        tokenSave: "Save and reconnect",
+        tokenClear: "Clear",
+        tokenSaved: "Token saved, reconnecting",
+        tokenInvalid: "Token format is invalid",
         postingScriptsDeps: "Dependencies",
         postingScriptsHint: "Bundled in the plugin; nothing to configure. Install the plugin on any machine",
         scriptEntry: "Entry",
@@ -575,6 +615,7 @@ window.__ModuleLoader__.load({
       const [profiles, setProfiles] = React.useState([]);
       const [dirDrafts, setDirDrafts] = React.useState({});
       const [probing, setProbing] = React.useState(false);
+      const [tokenDraft, setTokenDraft] = React.useState("");
 
       const load = React.useCallback(async () => {
         setBusy(true); setError(null);
@@ -588,6 +629,21 @@ window.__ModuleLoader__.load({
       }, [ctx, t]);
 
       React.useEffect(() => { load(); }, [load]);
+
+      /* 环境与令牌：保存令牌后立即重连，并把新的面板状态取回来。 */
+      const rerun = React.useCallback(async (request, okText) => {
+        setBusy(true); setError(null); setNote(null);
+        try {
+          setState(await callHost(ctx, request));
+          if (okText) setNote(okText);
+          return true;
+        } catch (e) {
+          setError(String((e && e.message) || e));
+          return false;
+        } finally {
+          setBusy(false);
+        }
+      }, [ctx]);
 
       // 不做定时轮询：每次 /beacon 调用都会往会话日志写一对 command 生命周期事件。
       const probe = React.useCallback(async force => {
@@ -715,6 +771,50 @@ window.__ModuleLoader__.load({
           data.update.paused ? "更新失败，领取已暂停，请检查更新配置。" : "版本检查或安装失败，请检查更新配置。") : null,
         error ? h("p", { style: S.error }, error) : null,
         note ? h("p", { style: S.note }, note) : null,
+
+        h("div", { style: S.section },
+          h("div", { style: S.sectionHead },
+            h("h2", { style: S.sectionTitle }, t("environment")),
+            h("span", { style: S.grow }),
+            data.ego ? h("span", { style: data.ego.found ? S.pillOk : S.pillWarn },
+              data.ego.found ? t("egoReady") : t("egoMissing")) : null,
+            h("button", { style: S.button, disabled: busy, onClick: () => rerun({ op: "rescan_environment" }) },
+              t("egoRescan"))),
+          h("div", { style: S.kvGrid },
+            h(KV, { label: t("egoLabel"), value: data.ego && data.ego.found ? (data.ego.version || "—") : (data.ego && data.ego.error) || "—" }),
+            h(KV, { label: t("egoPath"), value: data.ego && data.ego.path ? data.ego.path : "—" }),
+            h(KV, { label: t("profilesLabel"),
+              value: data.profiles ? `${t("profileCount")} ${data.profiles.count}` : t("profileNone") }),
+            h(KV, { label: t("egoRuntime"),
+              value: data.ego && data.ego.found
+                ? [data.ego.chromium ? `chromium ${data.ego.chromium}` : null, data.ego.node || null].filter(Boolean).join(" · ")
+                : "—" })),
+          data.ego && !data.ego.found && Array.isArray(data.ego.tried) && data.ego.tried.length
+            ? h("div", { style: S.logicList },
+                h("div", { style: S.logicRow },
+                  h("span", { style: S.logicTitle }, t("egoTried")),
+                  h("span", { style: S.logicDetail }, data.ego.tried.join(" · "))))
+            : null,
+          data.profiles && data.profiles.ids && data.profiles.ids.length
+            ? h("div", { style: S.logicList },
+                h("div", { style: S.logicRow },
+                  h("span", { style: S.logicTitle }, t("profilesLabel")),
+                  h("span", { style: S.logicDetail }, data.profiles.ids.join(" · "))))
+            : null,
+          h("div", { style: S.inline },
+            h("span", { style: { fontSize: 12, color: "var(--dsw-alias-label-secondary)" } },
+              `${t("tokenLabel")} · ${data.token ? (data.token.source === "panel" ? t("tokenSourcePanel")
+                : data.token.source === "auto" ? t("tokenSourceAuto") : t("tokenSourceEnv")) : t("tokenSourceEnv")}`),
+            h("input", { style: S.input, type: "password", value: tokenDraft, spellCheck: false,
+              placeholder: t("tokenPlaceholder"),
+              onChange: event => setTokenDraft(event.target.value) }),
+            h("button", { style: S.primary, disabled: busy || !tokenDraft.trim(),
+              onClick: async () => {
+                const ok = await rerun({ op: "set_token", token: tokenDraft.trim() }, t("tokenSaved"));
+                if (ok) setTokenDraft("");
+              } }, t("tokenSave")),
+            h("button", { style: S.button, disabled: busy || !(data.token && data.token.saved),
+              onClick: () => rerun({ op: "clear_token" }) }, t("tokenClear")))),
 
         h("div", { style: S.section },
           h("div", { style: S.sectionHead },

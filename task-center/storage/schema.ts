@@ -42,6 +42,25 @@ const tables: [string, (t: Knex.CreateTableBuilder) => void][] = [
   ['clients', t => {
     key(t); t.text('name').notNullable(); t.text('domains').notNullable(); t.text('status').notNullable();
   }],
+  ['job_descriptions', t => {
+    key(t); client(t);
+    t.integer('version').notNullable();
+    for (const field of ['title', 'company', 'city']) t.text(field).notNullable();
+    t.index(['client_id', 'id']);
+  }],
+  ['job_documents', t => {
+    key(t); client(t);
+    t.text('format').notNullable(); t.text('sha256').notNullable(); t.text('content').notNullable();
+    t.unique(['client_id', 'format', 'sha256']);
+  }],
+  ['job_description_versions', t => {
+    key(t); client(t);
+    t.text('jd_id').notNullable().references('job_descriptions.id');
+    t.text('document_id').notNullable().references('job_documents.id');
+    t.integer('version').notNullable(); t.text('snapshot').notNullable();
+    t.unique(['client_id', 'jd_id', 'version']);
+    t.unique(['client_id', 'document_id']);
+  }],
   ['device_enrollments', t => {
     key(t); client(t);
     t.text('name').notNullable();

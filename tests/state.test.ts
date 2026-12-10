@@ -85,12 +85,12 @@ test('锁失效拒绝续租和回写，扫描后重领时旧请求无法影响�
   assert.equal((await f.detail(fresh.id)).task.claim_id, fresh.claim_id);
 });
 
-test('持续续租也遵守单次执行 30 分钟上限', async (t) => {
+test('持续续租也遵守单次执行 6 小时上限', async (t) => {
   const f = await fixture(t);
   const id = await f.register();
   await f.create();
   const task = await f.claim(id);
-  for (let minute = 1; minute < 30; minute++) {
+  for (let minute = 1; minute < 360; minute++) {
     f.advance(60_000);
     assert.equal((await f.heartbeat(id, task)).statusCode, 200);
   }

@@ -1,3 +1,4 @@
+import type { JdQuery, JdSnapshot } from '../jd.ts';
 import knex, { type Knex } from 'knex';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -90,6 +91,57 @@ async function loadCatalog(db: Knex.Transaction, catalog: Catalog, validators: V
 
 export class Repository {
   private db: Knex;
+  async saveJd(client_id: string, requested: string | undefined, snapshot: JdSnapshot,
+    document: { format: 'docx' | 'text'; sha256: string; content: string }, now: string) {
+    const current = requested ? await this.db('job_descriptions').where({ client_id, id: requested }).first('version') : null;
+    if (requested && !current) throw missing('职位档案');
+    const documentId = id('doc');
+    const stamps = { created_at: now, updated_at: now };
+    const inserted = await this.db('job_documents').insert({ client_id, id: documentId, ...document, ...stamps })
+      .onConflict(['client_id', 'format', 'sha256']).ignore().returning('id');
+    if (!inserted.length) {
+      const original = await this.db('job_documents').where({ client_id, format: document.format, sha256: document.sha256 }).first('id');
+      const prior = await this.db('job_description_versions').where({ client_id, document_id: original.id }).first('jd_id', 'version');
+      if (requested && requested !== prior.jd_id) throw conflict('该原件已属于其他职位档案');
+      return this.getJd(client_id, prior);
+    }
+    const jd_id = requested ?? id('jd');
+    const version = Number(current?.version ?? 0) + 1;
+    const fields = { version, title: snapshot.title, company: snapshot.company, city: snapshot.city, updated_at: now };
+    if (current) {
+      const changed = await this.db('job_descriptions').where({ client_id, id: jd_id, version: current.version }).update(fields);
+      if (!changed) throw conflict('职位已更新，请重新核对');
+    } else {
+      await this.db('job_descriptions').insert({ client_id, id: jd_id, ...fields, created_at: now });
+    }
+    await this.db('job_description_versions').insert({ client_id, jd_id, version, id: id('jdv'),
+      document_id: documentId, snapshot: JSON.stringify(snapshot), ...stamps });
+    return this.getJd(client_id, { jd_id, version });
+  }
+
+  async getJd(client_id: string, query: JdQuery) {
+    const versions = this.db('job_description_versions').where({ client_id, jd_id: query.jd_id });
+    if (query.version !== undefined) versions.where({ version: query.version });
+    const row = await versions.orderBy('version', 'desc').first();
+    if (!row) throw missing('职位档案');
+    const document = await this.db('job_documents').where({ client_id, id: row.document_id })
+      .first('format', 'sha256', ...(query.include_source ? ['content'] : []));
+    const snapshot: JdSnapshot = JSON.parse(row.snapshot);
+    const source = query.include_source && (document.format === 'text'
+      ? { text: Buffer.from(document.content, 'base64').toString('utf8') } : { docx_base64: document.content as string });
+    return { ...snapshot, jd_id: query.jd_id, version: Number(row.version), created_at: row.created_at as string,
+      format: document.format as string, sha256: document.sha256 as string, ...(source ? { source } : {}) };
+  }
+
+  async listJds(client_id: string, limit: number, before?: string) {
+    const query = this.db('job_descriptions').where({ client_id });
+    if (before) query.where('id', '<', before);
+    const rows = await query.select('id as jd_id', 'version', 'title', 'company', 'city', 'updated_at')
+      .orderBy('id', 'desc').limit(limit + 1);
+    const jds = rows.slice(0, limit);
+    return { jds, next_before: rows.length > limit ? jds[limit - 1].jd_id as string : null };
+  }
+
   approvedDevice(clientId: string, hash: string) {
     return this.db('device_enrollments').where({ client_id: clientId, token_hash: hash, status: 'approved' })
       .first('id', 'status');
