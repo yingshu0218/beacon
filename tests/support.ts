@@ -80,7 +80,7 @@ export async function fixture(t: TestContext, options: { liepinVersion?: 1 | 2 }
     return server.inject({ method: 'POST', url: '/api/v1/tasks/' + task.id + '/heartbeat', headers: bearer(worker.token),
       payload: { executor_id: id, claim_id: task.claim_id, progress: 'working' } });
   }
-  return { root, definitions, env, now, advance: (ms: number) => { instant += ms; }, app, a, b, worker, request, create, register,
+  return { root, definitions, env, now, service: app.service, store: app.store, advance: (ms: number) => { instant += ms; }, app, a, b, worker, request, create, register,
     take, claim, finish, detail, heartbeat,
     complete: (id: string, task: Claim, result: unknown, server = app) => finish(id, task, { outcome: 'succeeded', result }, server) };
 }

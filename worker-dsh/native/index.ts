@@ -18,6 +18,7 @@ import { createProfileProbe } from './profile-probe.ts';
 import { createEgoProbe, probeEgoEnvironment } from './environment.ts';
 import { openCredentialStore, validToken } from './credential-store.ts';
 import { ledgerFile, migrateLedger, readLedgerSummary } from './ledger.ts';
+import { readContentIndex, syncContent, type ContentCenter } from './content-sync.ts';
 import { openTaskBindings, validProfile } from './task-bindings.ts';
 import { readPostingDecision, readPostingQueue, readPostingScripts } from './posting-scripts.ts';
 import { defaultSessionDirectory, readSessionSettings, sessionDirectory, sessionPlan, type SessionSettings } from './session-plan.ts';
@@ -106,6 +107,8 @@ interface Config {
   credentialFile?: string;
   /** 插件状态目录（台账、中台下发的数据）；默认 `<home>/.dsh/beacon`。 */
   stateDirectory?: string;
+  /** 中台运营数据缓存目录；默认 `<stateDirectory>/content`。 */
+  contentDirectory?: string;
 }
 
 const textOutput = { schema: { type: 'string' as const }, render: (_args: unknown, value: string) => [{ type: 'text' as const, text: value }] };
@@ -329,6 +332,7 @@ export function apply(ctx: DshHost, config: Config) {
   const refreshLedgers = async () => {
     view.ledgers = await Promise.all(['liepin_chat_followup', 'liepin_screening'].map(
       taskType => readLedgerSummary(ledgerFile(ledgerDirectory, taskType))));
+    view.content = await readContentIndex(contentDirectory);
   };
   const refreshEnvironment = async (force = false) => {
     try {
@@ -352,6 +356,19 @@ export function apply(ctx: DshHost, config: Config) {
   };
   void refreshEnvironment();
 
+  /* 运营数据同步：启动时拉一次，之后每次领取任务前刷新，
+   * 让执行器跑的永远是最新下发版本。失败只记日志，不阻塞领取。 */
+  const contentDirectory = config.contentDirectory ?? join(stateDirectory, 'content');
+  const contentCenter: ContentCenter = center;
+  const refreshContent = async () => {
+    const result = await syncContent({ directory: contentDirectory, center: contentCenter,
+      signal: AbortSignal.timeout(15_000) });
+    if (result.fetched.length) log('content_synced', { fetched: result.fetched.join(',') });
+    if (result.failed.length) log('content_sync_failed', { names: result.failed.map(row => row.name).join(',') });
+    return result;
+  };
+  void refreshContent().catch(() => { /* 首次失败不影响启动，领取前会再试 */ });
+
   const updates = updateCheck(endpoint, resolveToken, worker, config.updateProfile, config.updatePolicy ?? 'auto');
   // Read by the local panel; the queue loop refreshes the browser state.
   const view: {
@@ -359,11 +376,13 @@ export function apply(ctx: DshHost, config: Config) {
     ego: Awaited<ReturnType<typeof probeEgo>> | { found: false; path: ''; checkedAt: string; cached: false; tried: string[]; error?: string };
     profiles: { count: number; ids: string[]; at: number | null; cached: boolean; error?: string } | null;
     ledgers: Awaited<ReturnType<typeof readLedgerSummary>>[];
+    content: Awaited<ReturnType<typeof readContentIndex>>;
   } = {
     browser: 'offline',
     ego: { found: false, path: '', checkedAt: '', cached: false, tried: [], error: '尚未检测' },
     profiles: null,
     ledgers: [],
+    content: [] as Awaited<ReturnType<typeof readContentIndex>>,
   };
   // The panel is a read-only status board: what this device registered, and the
   // tasks the center handed it. Nothing here claims or steers execution.
@@ -377,6 +396,7 @@ export function apply(ctx: DshHost, config: Config) {
     profiles: view.profiles,
     token: { source: tokenSource(), saved: credentialStore.saved(endpoint.href) },
     ledgers: view.ledgers,
+    content: view.content,
     accounts: accountIds,
     maxConcurrency,
     ready: supported.some(type => type.ready),

@@ -31,6 +31,8 @@ const descriptions = {
   beacon_progress: '上报本次领取累计完成的业务数量。',
   beacon_artifact: '为当前执行步骤上传 PNG 截图。',
   beacon_complete: '按本次领取回写结构化结果或人工处理原因。',
+  beacon_content_list: '列出中台已下发本机的运营数据名称、版本与摘要。',
+  beacon_content_get: '读取一项运营数据的最新内容。',
 };
 type Tool = keyof typeof descriptions;
 type Owner = { task_id: string; claim_id: string };
@@ -88,6 +90,8 @@ const schemas = {
   beacon_progress: object({ ...owner, completed_count: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER } }),
   beacon_artifact: object({ ...owner, step_id: string, upload_key: uuid,
     png_base64: { type: 'string', minLength: 12, maxLength: encodedLimit } }),
+  beacon_content_list: object({}),
+  beacon_content_get: object({ name: { enum: ['chat.jobs', 'chat.reply-templates', 'screening.job-companies', 'posting.queue'] } }),
   beacon_complete: { ...object({ ...owner, outcome: { enum: ['succeeded', 'failed', 'waiting_human'] },
     result: {}, error: { anyOf: [executionError, { type: 'null' }] }, wait_reason: { anyOf: [string, { type: 'null' }] } },
     [...Object.keys(owner), 'outcome']),
@@ -118,6 +122,12 @@ export async function callNativeTool(service: TaskService, artifactDir: string, 
       const reply = await service.registerNative(who, executor, registration);
       session.nativeRegistration = registration;
       return toolValue(reply);
+    }
+    if (name === 'beacon_content_list') {
+      return toolValue(await service.listContents(who.clientId));
+    }
+    if (name === 'beacon_content_get') {
+      return toolValue(await service.getContent(who.clientId, args.name as never));
     }
     if (name === 'beacon_presence') {
       if (session.nativeRegistration?.protocol_version !== 1) throw invalid('请先登记并发执行协议');

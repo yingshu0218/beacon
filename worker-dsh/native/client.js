@@ -72,6 +72,8 @@ window.__ModuleLoader__.load({
         tokenInvalid: "令牌格式不正确",
         ledger: "台账",
         ledgerNone: "暂无记录",
+        contentLabel: "中台数据",
+        contentMissing: "未下发",
         postingScriptsDeps: "依赖",
         postingScriptsHint: "内置在插件里，不需要配置任何路径；换机器装插件即可",
         scriptEntry: "入口",
@@ -178,6 +180,8 @@ window.__ModuleLoader__.load({
         tokenInvalid: "Token format is invalid",
         ledger: "Ledger",
         ledgerNone: "no records",
+        contentLabel: "Center data",
+        contentMissing: "not delivered",
         postingScriptsDeps: "Dependencies",
         postingScriptsHint: "Bundled in the plugin; nothing to configure. Install the plugin on any machine",
         scriptEntry: "Entry",
@@ -798,6 +802,13 @@ window.__ModuleLoader__.load({
                 h("div", { style: S.logicRow },
                   h("span", { style: S.logicTitle }, t("egoTried")),
                   h("span", { style: S.logicDetail }, data.ego.tried.join(" · "))))
+            : null,
+          Array.isArray(data.content) && data.content.length
+            ? h("div", { style: S.logicList }, data.content.map(row => h("div", { style: S.logicRow, key: row.name },
+                h("span", { style: S.logicTitle }, t("contentLabel")),
+                h("span", { style: S.logicDetail }, row.version === null
+                  ? `${row.name} · ${t("contentMissing")}`
+                  : `${row.name} · v${row.version}`))))
             : null,
           Array.isArray(data.ledgers) && data.ledgers.length
             ? h("div", { style: S.logicList }, data.ledgers.map(row => h("div", { style: S.logicRow, key: row.file },

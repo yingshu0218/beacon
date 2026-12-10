@@ -21,6 +21,11 @@ const tools = {
     limit: { type: 'integer', minimum: 1, maximum: 100 }, before: text }, []) },
   beacon_get_jd: { description: '读取指定 JD 草稿，默认最新版本。需要原件时传 include_source。',
     inputSchema: object({ jd_id: text, version: { type: 'integer', minimum: 1 }, include_source: { type: 'boolean' } }, ['jd_id']) },
+  beacon_put_content: { description: '下发一份运营数据给本工作台的执行器（聊天话术、职位映射、上架队列）。version 必须递增。',
+    inputSchema: object({ name: { enum: ['chat.jobs', 'chat.reply-templates', 'screening.job-companies', 'posting.queue'] },
+      version: { type: 'integer', minimum: 1 }, payload: { type: 'string', minLength: 2, maxLength: 512 * 1024 } },
+    ['name', 'version', 'payload']) },
+  beacon_list_contents: { description: '列出本工作台已下发的运营数据及版本。', inputSchema: object({}, []) },
   beacon_list_templates: { description: '列出 Beacon 任务模板、业务目标和计量单位。可选择包含占位模板。',
     inputSchema: object({ include_drafts: { type: 'boolean' } }, []) },
   beacon_list_projects: { description: '查询当前工作台内的项目，可按任务模板筛选。', inputSchema: object(template, []) },
@@ -49,7 +54,7 @@ export function registerEntryMcp(app: FastifyInstance, service: TaskService, not
     const client = req.principal.clientId;
     const server = new Server({ name: 'beacon-entry', version: '1.0.0' }, { capabilities: { tools: {} } });
     server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: (Object.keys(tools) as Tool[])
-      .map(name => ({ name, ...tools[name], annotations: { readOnlyHint: name.startsWith('beacon_list_') || name === 'beacon_get_jd' } })) }));
+      .map(name => ({ name, ...tools[name], annotations: { readOnlyHint: name.startsWith('beacon_list_') || name.startsWith('beacon_get_') } })) }));
     server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
       if (!Object.hasOwn(tools, params.name)) throw new McpError(ErrorCode.MethodNotFound, '未知 Beacon 入口工具');
       try {
@@ -62,6 +67,10 @@ export function registerEntryMcp(app: FastifyInstance, service: TaskService, not
             return toolValue(await service.listJds(client, args));
           case 'beacon_get_jd':
             return toolValue(await service.getJd(client, args as unknown as JdQuery));
+          case 'beacon_put_content':
+            return toolValue(await service.putContent(client, args as { name: never; version: number; payload: string }));
+          case 'beacon_list_contents':
+            return toolValue(await service.listContents(client));
           case 'beacon_list_templates': {
             const { task_types } = await service.catalog(client);
             return toolValue({ templates: task_types.filter(row => row.draft ? args.include_drafts === true : row.executor_configured)

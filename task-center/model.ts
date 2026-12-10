@@ -18,7 +18,7 @@ export const timing = { pollSeconds: 10, heartbeatSeconds: 30, leaseMs: 120_000,
   maxAttempts: 3, retryMs: 300_000, maxRunMs: 21_600_000 } as const;
 
 const next = monotonicFactory();
-export const id = (prefix: 'task' | 'evt' | 'art' | 'exe' | 'prj' | 'dev' | 'jd' | 'jdv' | 'doc') => prefix + '_' + next();
+export const id = (prefix: 'task' | 'evt' | 'art' | 'exe' | 'prj' | 'dev' | 'jd' | 'jdv' | 'doc' | 'cnt') => prefix + '_' + next();
 
 export class ApiError extends Error {
   readonly statusCode: number;

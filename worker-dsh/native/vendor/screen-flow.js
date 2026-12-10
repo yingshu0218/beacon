@@ -12,8 +12,14 @@ const { humanClick, humanClickLocator, humanDelay } = await import(`${SCRIPTS}/h
 const { resolve } = await import(`${SCRIPTS}/locate.js`);
 
 const cfg = __BEACON_OP__;
-const COMPANIES = await fs.readFile(`${ROOT}/data/screening/job-companies.json`, "utf8")
-  .then((raw) => JSON.parse(raw).jobs ?? {}).catch(() => ({}));
+const CONTENT = `${STATE}/content`;
+const COMPANIES = await fs.readFile(`${CONTENT}/screening.job-companies.json`, "utf8")
+  .then((raw) => JSON.parse(raw).jobs ?? {})
+  .catch(() => {
+    /* 公司真名映射由中台下发，缺了开聊会叫错人 */
+    console.log(JSON.stringify({ error: "中台未下发 screening.job-companies，无法确认职位对应的公司" }));
+    process.exit(1);
+  });
 const OP = cfg.op;
 /* 任务空间：优先用 cfg.spaceId，其次复用 data/screening/space.json，失效就新开一个 */
 const spaceFile = `${ROOT}/data/screening/space.json`;

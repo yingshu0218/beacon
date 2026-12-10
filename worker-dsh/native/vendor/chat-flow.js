@@ -23,12 +23,14 @@ const { humanClick, humanDelay } = await import(`${SCRIPTS}/human.js`);
 
 const cfg = __BEACON_OP__;
 const OP = cfg.op;
+/* 运营数据由中台下发、插件缓存到状态目录 */
+const CONTENT = `${STATE}/content`;
 const DATA = `${ROOT}/data/chat`;
 const spaceFile = `${DATA}/space.json`;
 const ledgerFile = `${STATE}/ledger/liepin_chat_followup.json`;
 const IM_URL = "https://h.liepin.com/im/showmsgnewpage";
-const JOBS_FILE = `${ROOT}/data/chat/jobs.json`;
-const TEMPLATES_FILE = `${ROOT}/data/chat/reply-templates.json`;
+const JOBS_FILE = `${CONTENT}/chat.jobs.json`;
+const TEMPLATES_FILE = `${CONTENT}/chat.reply-templates.json`;
 
 await fs.mkdir(DATA, { recursive: true }).catch(() => {});
 await fs.mkdir(`${DATA}/attachments`, { recursive: true }).catch(() => {});
@@ -82,10 +84,19 @@ async function resolveImid(conv) {
 
 async function jobInfoFor(job, templates) {
   const [jobsRaw, tplRaw] = await Promise.all([
-    fs.readFile(JOBS_FILE, "utf8").catch(() => "{}"),
-    templates ? fs.readFile(TEMPLATES_FILE, "utf8").catch(() => "{}") : Promise.resolve(null),
+    fs.readFile(JOBS_FILE, "utf8").catch(() => null),
+    templates ? fs.readFile(TEMPLATES_FILE, "utf8").catch(() => null) : Promise.resolve(null),
   ]);
-  const jobs = JSON.parse(jobsRaw).jobs || {};
+  /* 运营数据由中台下发，缺了就别猜：直接报出缺哪一份 */
+  if (jobsRaw === null && job) {
+    console.log(JSON.stringify({ error: "中台未下发 chat.jobs，无法确定职位对应的公司信息" }));
+    process.exit(1);
+  }
+  if (templates && tplRaw === null) {
+    console.log(JSON.stringify({ error: "中台未下发 chat.reply-templates，无法按模板回复" }));
+    process.exit(1);
+  }
+  const jobs = JSON.parse(jobsRaw || "{}").jobs || {};
   const name = String(job || "").trim();
   const hit = jobs[name] || Object.entries(jobs).find(([k]) => name && (name.startsWith(k) || k.startsWith(name)))?.[1] || null;
   const out = hit ? { company: hit.company || null, city: hit.city || null, salary: hit.salary || null, hjobId: hit.hjobId || null } : null;

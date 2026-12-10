@@ -131,6 +131,13 @@ const tables: [string, (t: Knex.CreateTableBuilder) => void][] = [
     t.index(['client_id', 'task_id', 'created_at']);
     claimRequests(t);
   }],
+  /* 中台下发给执行器的运营数据（聊天话术、职位映射、上架队列…）。
+   * 按 client + name 一条，version 单调递增，插件用 sha256 判断要不要重新拉。 */
+  ['executor_contents', t => {
+    key(t); client(t); t.text('name').notNullable(); t.integer('version').notNullable();
+    t.text('sha256').notNullable(); t.text('payload').notNullable();
+    t.unique(['client_id', 'name']);
+  }],
   ['artifacts', t => {
     key(t); client(t); t.text('task_id').notNullable().references('tasks.id'); t.text('kind').notNullable();
     t.text('path').notNullable(); t.index(['client_id', 'task_id']);

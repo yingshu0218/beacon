@@ -142,6 +142,35 @@ export class Repository {
     return { jds, next_before: rows.length > limit ? jds[limit - 1].jd_id as string : null };
   }
 
+  /* 运营数据下发：同一 client 下按 name 一条，版本单调递增 */
+  async putContent(client_id: string, name: string, version: number, sha256: string, payload: string, now: string) {
+    const current = await this.db('executor_contents').where({ client_id, name }).first('version');
+    if (current && Number(current.version) >= version) {
+      const error = new Error('版本必须大于当前版本 ' + current.version);
+      (error as { code?: string }).code = 'CONFLICT';
+      throw error;
+    }
+    const stamps = { updated_at: now };
+    if (current) {
+      await this.db('executor_contents').where({ client_id, name }).update({ version, sha256, payload, ...stamps });
+    } else {
+      await this.db('executor_contents').insert({ id: id('cnt'), client_id, name, version, sha256, payload, created_at: now, ...stamps });
+    }
+    return { name, version, sha256, updated_at: now };
+  }
+
+  listContents(client_id: string) {
+    return this.db('executor_contents').where({ client_id })
+      .select('name', 'version', 'sha256', 'updated_at').orderBy('name', 'asc');
+  }
+
+  async getContent(client_id: string, name: string) {
+    const row = await this.db('executor_contents').where({ client_id, name }).first();
+    if (!row) return undefined;
+    return { name: row.name as string, version: Number(row.version), sha256: row.sha256 as string,
+      payload: row.payload as string, updated_at: row.updated_at as string };
+  }
+
   approvedDevice(clientId: string, hash: string) {
     return this.db('device_enrollments').where({ client_id: clientId, token_hash: hash, status: 'approved' })
       .first('id', 'status');

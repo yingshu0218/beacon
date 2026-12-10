@@ -50,6 +50,15 @@ async function transition(repo: Repository, task: TaskRow, to: Status, actor: Ac
   await repo.appendEvent(event);
 }
 
+/* 中台下发给执行器的运营数据：只允许这几类，避免变成任意文件仓库 */
+export const contentNames = ['chat.jobs', 'chat.reply-templates', 'screening.job-companies', 'posting.queue'] as const;
+export type ContentName = typeof contentNames[number];
+export const contentLimit = 512 * 1024;
+
+export function isContentName(value: unknown): value is ContentName {
+  return typeof value === 'string' && (contentNames as readonly string[]).includes(value);
+}
+
 export class TaskService {
   private store: Store;
   private config: Config;
@@ -79,6 +88,43 @@ export class TaskService {
     return this.store.read(async repo => {
       await repo.activeClient(client);
       return repo.listJds(client, query.limit ?? 20, query.before);
+    });
+  }
+
+  /* 工作台写入运营数据：插件按 sha256 判断是否需要重新拉取 */
+  putContent(client: string, input: { name: ContentName; version: number; payload: string }) {
+    if (!isContentName(input.name)) throw invalid('不支持的运营数据名称');
+    if (!Number.isSafeInteger(input.version) || input.version < 1) throw invalid('版本号无效');
+    const bytes = Buffer.from(input.payload, 'utf8');
+    if (bytes.length > contentLimit) throw invalid('运营数据超过 512KB');
+    try { JSON.parse(input.payload); } catch { throw invalid('运营数据必须是合法 JSON'); }
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const now = this.clock().toISOString();
+    return this.store.write(async repo => {
+      await repo.activeClient(client);
+      try {
+        return await repo.putContent(client, input.name, input.version, sha256, input.payload, now);
+      } catch (error) {
+        if ((error as { code?: string }).code === 'CONFLICT') throw conflict(String((error as Error).message));
+        throw error;
+      }
+    });
+  }
+
+  listContents(client: string) {
+    return this.store.read(async repo => {
+      await repo.activeClient(client);
+      return { contents: await repo.listContents(client) };
+    });
+  }
+
+  getContent(client: string, name: ContentName) {
+    if (!isContentName(name)) throw invalid('不支持的运营数据名称');
+    return this.store.read(async repo => {
+      await repo.activeClient(client);
+      const row = await repo.getContent(client, name);
+      if (!row) throw missing('运营数据未下发：' + name);
+      return { ...row, payload: JSON.parse(row.payload) as unknown };
     });
   }
 
