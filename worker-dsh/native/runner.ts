@@ -20,6 +20,7 @@ export interface Browser {
   open(profile: string, claim: string, signal: AbortSignal): Promise<BrowserPage>;
 }
 export interface NativeCenter {
+  script?(task: Claim, signal: AbortSignal): Promise<{ source: string; sha256: string }>;
   queueReady(signal: AbortSignal): Promise<boolean>;
   claim(mode: ClaimMode, key: string, signal: AbortSignal, availability?: NativeAvailability): Promise<Claim | null>;
   heartbeat(task: Claim, signal: AbortSignal): Promise<{ lease_expires_at: string; cancel_requested: boolean }>;
@@ -179,6 +180,7 @@ export class BeaconRunner {
       queueReady: signal => center.queueReady(signal),
       claim: (mode, key, signal, availability) => center.claim(mode, key, signal, availability),
       heartbeat: (task, signal) => center.heartbeat(task, signal),
+      script: center.script?.bind(center),
       async step(task, update, signal) {
         const stepId = update.step_id;
         const wait = waitsByStep.get(stepId);

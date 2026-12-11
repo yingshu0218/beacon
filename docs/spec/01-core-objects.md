@@ -29,6 +29,30 @@
 | domain | text | 业务域 |
 | definition | json | 业务目标、输入输出结构、指标单位、所需执行器和站点。`executor_configured: true` 表示由已登记的插件持有运行参数。新模板的具体操作由插件定义。旧版本的 `workflow`、默认输入和执行说明继续随原版本保存 |
 
+### script_packages 执行脚本包
+每个逻辑脚本只发布一份当前版。同一 `name + version + platform` 的内容不可原地修改。历史源码仅在中台内部备份。
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id / client_id | text | `scr_` 前缀，按客户隔离 |
+| name | text | 逻辑脚本名，如 `liepin-publish-job` |
+| version | integer | 从 1 递增 |
+| platform | text | `any` / `darwin` / `win32` / `linux` |
+| entry | text | 入口文件名，如 `publish-flow.js` |
+| source | text | UTF-8 源码，最大 1 MiB |
+| sha256 | text | 源码摘要 |
+| api_version | integer | 执行器脚本接口版本，当前为 1 |
+`(client_id, name, version, platform)` 唯一。中台按目标执行器上报的平台优先选精确平台，找不到时回退 `any`。
+
+### task_type_scripts 模板脚本绑定
+把一个模板版本绑定到一个逻辑脚本。绑定不改变模板定义和 `(id, version)`。
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| client_id / task_type_id / task_type_version | text / integer | 与模板版本对应 |
+| script_name | text | 引用的脚本名 |
+| api_version | integer | 要求的脚本接口版本 |
+| pinned_version | integer | 旧数据库保留字段。新绑定留空，已有值不参与选择。 |
+领取时按当前发布版本和执行器平台选择脚本包，把 `{name, version, platform, entry, sha256, api_version}` 锁进执行单的 `script`。已有的在途领取继续使用当次脚本。
+
 ### projects 项目
 一个任务模板可创建多个项目，每个项目对应一项具体工作，不随每次执行重建。
 
@@ -65,6 +89,7 @@
 | planned_at | text | 原计划执行时间，可空。定时执行单可在创建时设定，也可以在首次下发前通过日程设定或更新。未定时的指派单首次发起时设为发起时间。重试和人工重新排队保留原值。已有记录留空。 |
 | orchestration | json | 可空。由 Beacon 在创建执行单时锁定的单任务编排快照，随锁定模板版本使用，格式为 `{schema_version: 1, steps: [{id, label, description, action}]}`。节点有序，ID 唯一，action 为执行器为该模板版本登记的本机动作。 |
 | step_waits | json | 可空。建单时锁定的步骤等待参数，格式为 `[{step_id, min_ms, jitter_ms}]`。按后一步的 ID 配置，首步使用任务计划时间。历史单视为空。 |
+| script | json | 可空。每次领取时按目标执行器平台锁定的脚本引用 `{name, version, platform, entry, sha256, api_version}`。为空表示执行器使用插件内置脚本。 |
 | executor_id | text | 当前持有者，可为空 |
 | claim_id | text | 当前领取事件的 ID，离开 running 时清空 |
 | lease_expires_at | text | 任务锁到期时间，可为空 |
@@ -121,7 +146,7 @@
 | status | text | `online` / `offline` |
 | last_heartbeat_at | text | |
 | token_hash | text | 访问令牌的哈希，不存明文 |
-| native_registration | json | 原生插件最近一次登记的版本、支持的任务类型版本和相应配置状态。任务能力可包含支持编排的本机动作 ID。旧设备可为空。 |
+| native_registration | json | 原生插件最近一次登记的版本、支持的任务类型版本和相应配置状态；可包含执行器平台 `platform`、架构 `arch` 与脚本接口版本 `script_api`。任务能力可包含支持编排的本机动作 ID。旧设备可为空。 |
 
 ### sites 站点档案
 定义文件在 `/definitions/sites/`。

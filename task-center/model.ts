@@ -14,11 +14,14 @@ export const stepStatuses = ['running', 'completed', 'waiting_human', 'failed'] 
 export type StepStatus = typeof stepStatuses[number];
 export const queueResourceUri = 'beacon://queue';
 export const nativeMcpClientName = 'beacon-dsh-native';
+export const scriptPlatforms = ['any', 'darwin', 'win32', 'linux'] as const;
+export type ScriptPlatform = typeof scriptPlatforms[number];
+export const scriptApi = 1;
 export const timing = { pollSeconds: 10, heartbeatSeconds: 30, leaseMs: 120_000, scanMs: 30_000,
   maxAttempts: 3, retryMs: 300_000, maxRunMs: 21_600_000 } as const;
 
 const next = monotonicFactory();
-export const id = (prefix: 'task' | 'evt' | 'art' | 'exe' | 'prj' | 'dev' | 'jd' | 'jdv' | 'doc' | 'cnt' | 'dpl') => prefix + '_' + next();
+export const id = (prefix: 'task' | 'evt' | 'art' | 'exe' | 'prj' | 'dev' | 'jd' | 'jdv' | 'doc' | 'cnt' | 'dpl' | 'scr') => prefix + '_' + next();
 
 export class ApiError extends Error {
   readonly statusCode: number;
@@ -65,10 +68,29 @@ export interface Account {
   status: 'active' | 'login_expired' | 'disabled';
 }
 export interface SupportedTaskType { id: string; version: number; ready: boolean; workflow_actions?: string[] }
+export interface ScriptRef {
+  name: string; version: number; platform: ScriptPlatform; entry: string; sha256: string; api_version: number;
+}
+export interface ScriptPackageRow extends ScriptRef {
+  id: string; client_id: string; source: string; created_at: string; updated_at: string;
+}
+export interface PutScript {
+  name: string; version: number; platform: ScriptPlatform; entry: string; api_version: number; source: string;
+}
+export interface ScriptPackageView extends ScriptRef { id: string; created_at: string }
+export interface BindScript {
+  task_type_version: number; script_name: string; api_version: number; pinned_version?: number | null;
+}
+export interface TaskTypeScriptRow {
+  client_id: string; task_type_id: string; task_type_version: number;
+  script_name: string; api_version: number; pinned_version: number | null; created_at: string; updated_at: string;
+}
 export interface NativeRegistration {
   plugin_version: string; supported_task_types: SupportedTaskType[];
   plugin_id?: 'beacon.dsh'; protocol_version?: 1; max_concurrency?: number | null; account_ids?: string[];
   step_waits?: true;
+  /** The executor's own OS, so the center can hand it the matching script artifact. */
+  platform?: ScriptPlatform; arch?: string; script_api?: number;
 }
 export interface NativeAvailability { available_account_ids: string[]; allow_unbound: boolean }
 export const observedActionIds = ['goto', 'customer.pick', 'title.fill', 'category.pick', 'city.pick', 'salary.pick', 'years.pick',
@@ -95,6 +117,8 @@ export interface TaskRow {
   wait_reason: string | null; flow_run_id: string | null; flow_step: string | null; created_at: string; updated_at: string;
   dispatch_mode: DispatchMode; workflow_runs: string; task_name: string | null; target_executor_id: string | null;
   project_id: string | null; role_name: string | null; resume_session_id: string | null;
+  /** JSON-encoded ScriptRef locked when this task was created. Null means the executor's bundled script. */
+  script: string | null;
 }
 export interface EventRow {
   id: string; client_id: string; task_id: string; from_status: Status; to_status: Status; actor_type: Actor;
@@ -127,6 +151,8 @@ export interface Claim {
   id: string; claim_id: string; client_id: string; task_type_id: string; task_type_version: number; attempt: number;
   params: unknown; definition: Definition; account: { id: string; label: string } | null; site: { id: string; notes: string };
   lease_expires_at: string;
+  /** The exact script artifact this claim must run; absent means the module's bundled script. */
+  script?: ScriptRef;
   task_name?: string;
   project_id?: string;
   resume_session_id?: string;
@@ -156,5 +182,6 @@ export function taskStepWaits(value?: string | null): StepWait[] {
 export function publicTask({ workflow_runs: _runs, orchestration, step_waits, ...row }: TaskRow) {
   return { ...row, params: JSON.parse(row.params), source: JSON.parse(row.source),
     result: row.result === null ? null : JSON.parse(row.result), error: row.error === null ? null : JSON.parse(row.error),
+    script: row.script === null ? null : JSON.parse(row.script) as ScriptRef,
     orchestration: taskOrchestration(orchestration), ...(step_waits ? { step_waits: taskStepWaits(step_waits) } : {}) };
 }

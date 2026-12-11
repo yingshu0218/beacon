@@ -80,6 +80,22 @@ const tables: [string, (t: Knex.CreateTableBuilder) => void][] = [
     t.text('id').notNullable(); t.integer('version').notNullable(); t.primary(['id', 'version']);
     t.text('domain').notNullable(); t.text('definition').notNullable();
   }],
+  /* 版本化执行脚本：同一 name+version 的不同平台实现各自一行，内容不可原地修改。 */
+  ['script_packages', t => {
+    key(t); client(t);
+    t.text('name').notNullable(); t.integer('version').notNullable(); t.text('platform').notNullable();
+    t.text('entry').notNullable(); t.text('source').notNullable(); t.text('sha256').notNullable();
+    t.integer('api_version').notNullable();
+    t.unique(['client_id', 'name', 'version', 'platform']);
+    t.index(['client_id', 'name', 'api_version']);
+  }],
+  // pinned_version is retained for existing databases.
+  ['task_type_scripts', t => {
+    client(t);
+    t.text('task_type_id').notNullable(); t.integer('task_type_version').notNullable();
+    t.text('script_name').notNullable(); t.integer('api_version').notNullable(); t.integer('pinned_version').nullable();
+    t.primary(['client_id', 'task_type_id', 'task_type_version']);
+  }],
   // Per-workspace Chinese display name. The template id stays the unique call name
   // and the version stays locked, so renaming never changes what Beacon dispatches.
   ['task_type_names', t => {
@@ -163,4 +179,5 @@ export async function initializeSchema(db: Knex.Transaction) {
   if (!await db.schema.hasColumn('tasks', 'project_id')) await db.schema.alterTable('tasks', executionProject);
   if (!await db.schema.hasColumn('tasks', 'planned_at')) await db.schema.alterTable('tasks', executionPlanning);
   if (!await db.schema.hasColumn('tasks', 'step_waits')) await db.schema.alterTable('tasks', t => t.text('step_waits').nullable());
+  if (!await db.schema.hasColumn('tasks', 'script')) await db.schema.alterTable('tasks', t => t.text('script').nullable());
 }

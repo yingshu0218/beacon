@@ -21,8 +21,8 @@ package_matches() {
 }
 
 main() {
-  local version=1.28.6
-  local expected_checksum=7d6d677fe52fe786cce0e1e19ded5ad496628dcf8bbf768e10b5e8a5c7c8e6c2
+  local version=1.29.1
+  local expected_checksum=246ca40d706059744179e855594d69b6ada11ed4f1477a2f5114dcd453f86312
   local cli=${BEACON_DSH_CLI:-'/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'}
   local profile=${BEACON_DSH_PROFILE:-desktop}
   local package_dir=${BEACON_DSH_PACKAGE_DIR:-"$HOME/.dsh/beacon/packages"}

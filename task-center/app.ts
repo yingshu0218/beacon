@@ -8,7 +8,8 @@ import { pipeline } from 'node:stream/promises';
 import { basename, extname, join } from 'node:path';
 import type { Config, Principal } from './config.ts';
 import { ApiError, dispatchModes, forbidden, id, invalid, missing, statuses, timing,
-  type Completion, type CreateTask, type DailyPlanCreate, type ProjectCreate, type ProjectFields, type Status } from './model.ts';
+  type Completion, type CreateTask, type DailyPlanCreate, type ProjectCreate, type ProjectFields, type Status,
+  type PutScript, type BindScript } from './model.ts';
 import { assignmentFields, dailyPlanInput, executionPlanningFields, projectFields, projectInput, projectRequired, scheduleItem, utcTimestamp } from './contracts.ts';
 import { openStore, type Store } from './storage/store.ts';
 import { TaskService } from './service.ts';
@@ -204,6 +205,27 @@ export async function buildApp(config: Config, clock: () => Date = () => new Dat
     });
     app.patch<{ Params: { project_id: string }; Body: Partial<ProjectFields> }>(base + '/projects/:project_id',
       { schema: { body: object(projectFields, []) } }, async req => service.editProject(admin(req), req.params.project_id, req.body));
+    app.post<{ Body: PutScript }>(base + '/scripts', { bodyLimit: 2 * 1024 * 1024, schema: { body: object({
+      name: { type: 'string', pattern: '^[a-z][a-z0-9-]{0,63}$' },
+      version: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+      platform: { enum: ['any', 'darwin', 'win32', 'linux'] },
+      entry: { type: 'string', pattern: '^[A-Za-z0-9._-]+\\.js$' },
+      api_version: { type: 'integer', minimum: 1, maximum: 100 },
+      source: { type: 'string', minLength: 1, maxLength: 1024 * 1024 },
+    }) } }, async (req, reply) => reply.code(201).send({ script: await service.putScript(admin(req), req.body) }));
+    app.get<{ Querystring: { name?: string } }>(base + '/scripts',
+      async req => ({ scripts: await service.listScripts(admin(req), req.query.name) }));
+    app.put<{ Params: { task_type_id: string }; Body: BindScript }>(base + '/task-types/:task_type_id/scripts', { schema: { body: object({
+      task_type_version: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+      script_name: { type: 'string', pattern: '^[a-z][a-z0-9-]{0,63}$' },
+      api_version: { type: 'integer', minimum: 1, maximum: 100 },
+      pinned_version: { anyOf: [{ type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER }, { type: 'null' }] },
+    }, ['task_type_version', 'script_name', 'api_version']) } }, async req =>
+      service.bindScript(admin(req), req.params.task_type_id, req.body));
+    app.get<{ Params: { task_type_id: string }; Querystring: { version: string } }>(base + '/task-types/:task_type_id/scripts',
+      async req => service.getBinding(admin(req), req.params.task_type_id, Number(req.query.version)));
+    app.delete<{ Params: { task_type_id: string }; Querystring: { version: string } }>(base + '/task-types/:task_type_id/scripts',
+      async req => service.unbindScript(admin(req), req.params.task_type_id, Number(req.query.version)));
     app.get<{ Params: TaskParams }>(base + '/tasks/:task_id', async req => service.detail(admin(req), req.params.task_id));
     app.post<{ Body: { name: string; kinds: string[]; version: string } }>(base + '/executors/register', { schema: { body: object({
       name: string, version: string, kinds: { type: 'array', minItems: 1, items: string },

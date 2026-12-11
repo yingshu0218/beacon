@@ -3,7 +3,7 @@ import type { TestContext } from 'node:test';
 import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { ulid } from 'ulid';
 import { buildApp } from '../task-center/app.ts';
 import { readConfig } from '../task-center/config.ts';
@@ -11,11 +11,12 @@ import type { Claim, Completion } from '../task-center/model.ts';
 
 export const token = () => randomBytes(32).toString('hex');
 export const bearer = (value: string) => ({ authorization: 'Bearer ' + value });
-export function identity() {
+export function identity(dsh = false) {
   const name = randomUUID();
   const client = {
     id: 'cli_' + ulid(), name: randomUUID(), domains: ['sample'], admin_token: token(),
-    workers: [{ name, token: token() }, { name: randomUUID(), token: token() }],
+    workers: [{ name, token: token(), ...(dsh ? { mcp_kind: 'dsh' as const } : {}) },
+      { name: randomUUID(), token: token(), ...(dsh ? { mcp_kind: 'dsh' as const } : {}) }],
     accounts: [{ id: 'acc_' + ulid(), site_id: 'local_sample', label: randomUUID(), worker_name: name }],
   };
   return client;
@@ -24,7 +25,8 @@ type Center = Awaited<ReturnType<typeof buildApp>>;
 type Setup = { env: NodeJS.ProcessEnv; now: () => Date };
 export const openCenter = (s: Setup) => buildApp(readConfig(s.env), s.now);
 
-export async function fixture(t: TestContext, options: { liepinVersion?: 1 | 2 } = {}) {
+export const workerHash = (value: string) => createHash('sha256').update(value).digest('hex');
+export async function fixture(t: TestContext, options: { liepinVersion?: 1 | 2; dsh?: boolean } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'beacon-test-'));
   const definitions = join(root, 'definitions');
   await cp(new URL('../definitions/', import.meta.url), definitions, { recursive: true });
@@ -36,7 +38,7 @@ export async function fixture(t: TestContext, options: { liepinVersion?: 1 | 2 }
       await rm(join(definitions, 'task-types', `liepin_access_check-v${version}.json`), { force: true });
     }
   }
-  const a = identity(), b = identity();
+  const a = identity(options.dsh), b = identity(options.dsh);
   const env = { BEACON_DATA_DIR: root, BEACON_DEFINITIONS_DIR: definitions, BEACON_CLIENTS: JSON.stringify([a, b]) };
   let instant = Date.parse('2026-01-01T00:00:00Z');
   const now = () => new Date(instant);
@@ -51,9 +53,9 @@ export async function fixture(t: TestContext, options: { liepinVersion?: 1 | 2 }
     assert.ok([200, 201].includes(res.statusCode), res.body);
     return res.json<{ task_id: string; status: string }>();
   }
-  async function register(server = app, agent = worker) {
+  async function register(server = app, agent = worker, kinds = ['sample']) {
     const res = await server.inject({ method: 'POST', url: '/api/v1/executors/register', headers: bearer(agent.token),
-      payload: { name: agent.name, kinds: ['sample'], version: '0.1.0' } });
+      payload: { name: agent.name, kinds, version: '0.1.0' } });
     assert.equal(res.statusCode, 200, res.body);
     return res.json<{ executor_id: string }>().executor_id;
   }

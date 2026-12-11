@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -35,6 +36,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     await sleep(scenario.delayMs ?? 5);
   }
   fs.writeFileSync('injected.json', JSON.stringify(spec));
+  fs.writeFileSync('injected-script.js', stdin);
   if (scenario.result) {
     fs.mkdirSync('data/runs', { recursive: true });
     fs.writeFileSync('data/runs/publish-last.json', JSON.stringify(scenario.result));
@@ -248,4 +250,19 @@ test('事件文件按 run_key 过滤，其他批次的事件不算确认', async
   const rows = await readPostingEvents(f.journal);
   const batch = await readPostingBatch(f.batchFile);
   assert.equal(nextPostingPosition(batch, rows), 5);
+});
+test('带中台脚本的领取执行中台源码，即使旧摘要与源码不同', async t => {
+  const f = await fixture(t);
+  const source = '/* center-script-marker */\nconst injectedSpec = __BEACON_SPEC__;\n';
+  const sha256 = createHash('sha256').update(source.trimEnd()).digest('hex');
+  const h = harness();
+  h.center.script = async () => ({ source, sha256 });
+  const task: Claim = { ...claim(), script: { name: 'liepin-publish-job', version: 1, platform: 'any',
+    entry: 'publish-flow.js', sha256, api_version: 1 } };
+  await scenario(f, { events: ['publishing', 'confirming', 'posted', 'next'],
+    result: { ok: true, code: 'SUBMITTED', durationMs: 10, steps: [], result: { screenshots: {} } } });
+  const outcome = await h.run(task, config(f));
+  assert.equal(outcome.outcome, 'succeeded');
+  const injected = await readFile(join(f.workspace, 'injected-script.js'), 'utf8');
+  assert.match(injected, /center-script-marker/);
 });

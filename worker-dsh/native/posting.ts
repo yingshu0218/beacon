@@ -18,6 +18,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Completion } from '../../task-center/model.ts';
+import { loadClaimScript, ScriptError } from './script-delivery.ts';
 import { authFailure, executorFailure, lostLease } from './errors.ts';
 import type { BeaconModule, ModuleRunContext, ReadyContext } from './registry.ts';
 
@@ -105,10 +106,10 @@ export function renderPostingScript(template: string, target: {
 }) {
   const rendered = template
     .replaceAll('"__BEACON_WORKSPACE__"', () => JSON.stringify(target.workspace))
-    .replaceAll('__BEACON_SCRIPTS_URL__', pathToFileURL(target.scriptsDirectory).href);
+    .replaceAll('__BEACON_SCRIPTS_URL__', () => pathToFileURL(target.scriptsDirectory).href);
   /* 岗位随脚本一起送进去：工作区不用再落 publish.json，
    * 也避免「脚本读到的文件被别的进程改掉」。 */
-  return rendered.replaceAll('__BEACON_SPEC__', JSON.stringify(target.spec ?? null));
+  return rendered.replaceAll('__BEACON_SPEC__', () => JSON.stringify(target.spec ?? null));
 }
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
@@ -383,6 +384,13 @@ function inlineJob(value: unknown, index: number): QueueJob {
 export async function runPosting({ task, center, signal }: ModuleRunContext, config: PostingConfig): Promise<Completion> {
   if (!config.submit) return { outcome: 'waiting_human', wait_reason: 'POSTING_NOT_ARMED' };
   const taskId = task.id;
+  let centerScript: string | undefined;
+  try {
+    centerScript = await loadClaimScript(center, task, signal);
+  } catch (error) {
+    if (error instanceof ScriptError) return { outcome: 'waiting_human', wait_reason: error.scriptCode };
+    throw error;
+  }
 
   let current: string | undefined;
   let child: ChildProcessWithoutNullStreams | undefined;
@@ -431,7 +439,7 @@ export async function runPosting({ task, center, signal }: ModuleRunContext, con
     const spec = { dryRun: config.dryRun, job, index, source: inlineJobs ? 'center' : 'local',
       beacon: { journal: batch.journal, runKey: batch.runKey, position, total: batch.total } };
     const scriptFile = bundledScript('publish-flow.js');
-    const script = renderPostingScript(await readFile(scriptFile, 'utf8'), {
+    const script = renderPostingScript(centerScript ?? await readFile(scriptFile, 'utf8'), {
       workspace: config.workspace,
       scriptsDirectory: dirname(scriptFile),
       spec,

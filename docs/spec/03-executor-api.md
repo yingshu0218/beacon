@@ -79,6 +79,8 @@ multipart 表单包含 `executor_id`、`claim_id`、`kind`、`file`。响应为 
 | TIMEOUT | 超过最长执行时间 | failed，可重试 |
 | OUTPUT_INVALID | 输出不符合结构 | failed，可重试 |
 | EXECUTOR_ERROR | 执行器自身异常 | failed，可重试 |
+| SCRIPT_UNAVAILABLE | 领取锁定的脚本无法取得 | waiting_human |
+| SCRIPT_API_UNSUPPORTED | 脚本接口版本与执行器不兼容 | waiting_human |
 
 ## worker 必须遵守的行为
 1. 旧 worker 同一时间只执行一个任务。支持下列并发协议的原生插件使用独立会话和浏览器资源。
@@ -117,10 +119,21 @@ multipart 表单包含 `executor_id`、`claim_id`、`kind`、`file`。响应为 
 
 ## 原生插件能力与业务计量
 
-- 原生插件初始化后用 `beacon_register` 登记 `plugin_version` 与 `supported_task_types`。每项含 `id`、`version` 和布尔值 `ready`。服务按令牌绑定核对客户与设备并更新同一执行器记录。`GET /executors` 返回已登记的能力及原有在线信息。插件不登记站点参数、Profile ID 或账号凭据。
+- 原生插件初始化后用 `beacon_register` 登记 `plugin_version` 与 `supported_task_types`。每项含 `id`、`version` 和布尔值 `ready`。可附带执行器 `platform`（`darwin` / `win32` / `linux`）、`arch` 和 `script_api`。服务按令牌绑定核对客户与设备并更新同一执行器记录。`GET /executors` 返回已登记的能力及原有在线信息。插件不登记站点参数、Profile ID 或账号凭据。
 - 本次 MCP 会话只有声明为就绪的任务版本可以领取该版本的指定执行器任务。两种领取模式和队列资源查询都匹配 `target_executor_id`。已有无指定执行器的任务沿用原领取规则。
+- `beacon_claim.task` 可带 `script`，为领取时锁定的脚本引用 `{name, version, platform, entry, sha256, api_version}`。执行器用 `beacon_script_get` 按本次领取读取中台源码并执行；为空时使用插件内置脚本。
 - `beacon_progress` 接收 `task_id`、`claim_id`、`completed_count`，返回本次领取累计确认的 `completed_count`。数量为非负安全整数，单位来自锁定的任务定义，写入校验沿用当前领取与租约规则。
 - 猎聘 v3 的模板定义业务目标、结果和指标。核对的动作、名称、顺序及浏览器参数由 DSH 插件定义。`beacon_step` 首次开始时附带有序 `workflow` 清单，每项含唯一 `id`、`label` 和 `description`。原样重报仍幂等，已经锁定的清单不可修改。结果中的截图必须来自本次领取的步骤证据。v1 与 v2 继续使用创建时锁定的定义。
+
+## 执行脚本下发
+
+- 脚本与运营数据分开：脚本是代码，不写入任务定义，也不走 `beacon_content_*` 通道。
+- 管理员用 `POST /api/v1/scripts` 上传脚本包，字段为 `name`、`version`、`platform`、`entry`、`api_version`、`source`。服务计算 `sha256` 并按 `(client_id, name, version, platform)` 唯一保存。当前发布内容重复上传幂等。同一版本修改内容或重传历史版本返回 409。
+- `GET /api/v1/scripts` 只返回当前发布版本的元数据。历史源码仅留在中台内部备份。
+- 管理员用 `PUT /api/v1/task-types/{task_type_id}/scripts` 绑定模板版本，字段为 `task_type_version`、`script_name`、`api_version`。旧调用可携带 `pinned_version: null`，固定版本请求返回 422。`DELETE` 同一路径并带 `version` 查询参数解除绑定。
+- 领取时只从当前发布版本选择脚本，先找精确平台，再回退同版本的 `any`。选中的脚本引用锁入 `tasks.script`。新版发布时沿用 02 文档的在途切换规则。建单检查当前版的兼容性。目标设备没有兼容包时拒绝建单或领取。
+- 执行器领取后调用 `beacon_script_get`（参数为 `task_id`、`claim_id`）读取源码。只有当前领取能读自己的脚本。执行器通过已鉴权的 MCP 读取并执行本次领取的源码。摘要保留用于识别脚本，执行器无需按摘要拒绝源码或保留本机版本库。`api_version` 须与执行器的 `script_api` 兼容。
+- 执行器按本次领取下发的脚本运行。脚本无法取得或接口版本不兼容时用 `waiting_human` 回写。
 
 ## 工作台任务
 

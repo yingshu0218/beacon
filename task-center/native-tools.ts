@@ -33,6 +33,7 @@ const descriptions = {
   beacon_complete: '按本次领取回写结构化结果或人工处理原因。',
   beacon_content_list: '列出中台已下发本机的运营数据名称、版本与摘要。',
   beacon_content_get: '读取一项运营数据的最新内容。',
+  beacon_script_get: '读取本次领取锁定的执行脚本源码。',
 };
 type Tool = keyof typeof descriptions;
 type Owner = { task_id: string; claim_id: string };
@@ -67,6 +68,9 @@ const schemas = {
     plugin_id: { const: 'beacon.dsh' }, protocol_version: { const: 1 },
     max_concurrency: { anyOf: [{ type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER }, { type: 'null' }] }, account_ids: accounts,
     step_waits: { const: true },
+    platform: { enum: ['any', 'darwin', 'win32', 'linux'] },
+    arch: { type: 'string', minLength: 1, maxLength: 40 },
+    script_api: { type: 'integer', minimum: 1, maximum: 100 },
   }, ['plugin_version', 'supported_task_types']),
     dependencies: { plugin_id: ['protocol_version'], protocol_version: ['plugin_id', 'max_concurrency', 'account_ids'],
       max_concurrency: ['protocol_version'], account_ids: ['protocol_version'], step_waits: ['protocol_version'] } },
@@ -93,6 +97,7 @@ const schemas = {
     png_base64: { type: 'string', minLength: 12, maxLength: encodedLimit } }),
   beacon_content_list: object({}),
   beacon_content_get: object({ name: { enum: ['chat.jobs', 'chat.reply-templates', 'screening.job-companies'] } }),
+  beacon_script_get: object(owner),
   beacon_complete: { ...object({ ...owner, outcome: { enum: ['succeeded', 'failed', 'waiting_human'] },
     result: {}, error: { anyOf: [executionError, { type: 'null' }] }, wait_reason: { anyOf: [string, { type: 'null' }] } },
     [...Object.keys(owner), 'outcome']),
@@ -129,6 +134,10 @@ export async function callNativeTool(service: TaskService, artifactDir: string, 
     }
     if (name === 'beacon_content_get') {
       return toolValue(await service.getContent(who.clientId, args.name as never));
+    }
+    if (name === 'beacon_script_get') {
+      const { task_id, claim_id } = args as Owner;
+      return toolValue(await service.scriptForClaim(who, executor, task_id, claim_id));
     }
     if (name === 'beacon_presence') {
       if (session.nativeRegistration?.protocol_version !== 1) throw invalid('请先登记并发执行协议');

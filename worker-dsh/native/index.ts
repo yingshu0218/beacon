@@ -1,4 +1,5 @@
 import { updateCheck } from './update-check.ts';
+import { scriptApiVersion } from './script-delivery.ts';
 import { deviceEnrollment } from './enrollment.ts';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -338,7 +339,9 @@ export function apply(ctx: DshHost, config: Config) {
     if (token || !config.autoEnroll) return token;
     return enroll();
   };
+  const platform = (['darwin', 'win32', 'linux'] as const).find(value => value === process.platform);
   const center = new BeaconMcpClient(endpoint, resolveToken, () => wake(), { plugin_id: 'beacon.dsh', protocol_version: 1, max_concurrency: maxConcurrency, account_ids: accountIds, step_waits: true,
+    ...(platform ? { platform } : {}), arch: process.arch, script_api: scriptApiVersion,
     supported_task_types: supported });
   const managed = new Set<string>();
   const worker = new BeaconRunner(center, browser, dshSession(ctx, sessionSettings, resolveSessionDirectory, center, managed, taskModels), modules, { get defaultProfile() { return defaultProfile; }, liepinEntryUrl, accountProfiles, maxConcurrency, ...(only ? { taskTypes: only } : {}),

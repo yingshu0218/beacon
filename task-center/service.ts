@@ -8,7 +8,9 @@ import { allowedTransition, assertHeld, expiration } from './state.ts';
 import { type Actor, type ArtifactKind, type Claim, type ClaimMode, type Completion, type CreateTask, type Definition,
   type EventRow, type ExecutionError, type Executor, type NativeAvailability, type NativeRegistration, type ProjectCreate, type ProjectFields,
   type ProjectRow, type Status, type StepUpdate, type TaskRow, type ExecutionGoal, type ResumeSource, type DailyPlanCreate, type DailyPlanRow,
-  ApiError, canRunOrchestration, conflict, forbidden, id, invalid, missing, nativeTaskType, publicTask, taskOrchestration, taskStepWaits, timing } from './model.ts';
+  type ScriptRef, type ScriptPlatform, type PutScript, type ScriptPackageView, type BindScript, type TaskTypeScriptRow, type ScriptPackageRow,
+  ApiError, canRunOrchestration, conflict, forbidden, id, invalid, missing, nativeTaskType, publicTask, scriptApi, scriptPlatforms,
+  taskOrchestration, taskStepWaits, timing } from './model.ts';
 import { applyStep, closeRun, currentRun, runsOf } from './workflow.ts';
 
 async function allowsNewClaim(repo: Repository, clientId: string, registration?: NativeRegistration) {
@@ -58,6 +60,19 @@ export const contentLimit = 512 * 1024;
 
 export function isContentName(value: unknown): value is ContentName {
   return typeof value === 'string' && (contentNames as readonly string[]).includes(value);
+}
+
+const scriptName = /^[a-z][a-z0-9-]{0,63}$/;
+const scriptEntry = /^[A-Za-z0-9._-]+\.js$/;
+const scriptLimit = 1024 * 1024;
+
+function scriptView(row: ScriptPackageRow): ScriptPackageView {
+  return { id: row.id, name: row.name, version: row.version, platform: row.platform, entry: row.entry,
+    sha256: row.sha256, api_version: row.api_version, created_at: row.created_at };
+}
+function bindingView(row: TaskTypeScriptRow) {
+  return { task_type_id: row.task_type_id, task_type_version: row.task_type_version, script_name: row.script_name,
+    api_version: row.api_version, updated_at: row.updated_at };
 }
 
 export class TaskService {
@@ -129,6 +144,100 @@ export class TaskService {
     });
   }
 
+  /* 执行脚本是代码，不是运营数据：单独版本化、按平台存、同一版本不可改。 */
+  putScript(client: string, input: PutScript) {
+    const name = input.name?.trim();
+    if (!scriptName.test(name)) throw invalid('脚本名称无效');
+    if (!Number.isSafeInteger(input.version) || input.version < 1) throw invalid('脚本版本无效');
+    if (!scriptPlatforms.includes(input.platform)) throw invalid('脚本平台无效');
+    if (!scriptEntry.test(input.entry)) throw invalid('脚本入口必须是 .js 文件名');
+    if (!Number.isSafeInteger(input.api_version) || input.api_version < 1 || input.api_version > 100) throw invalid('脚本接口版本无效');
+    if (typeof input.source !== 'string' || !input.source.length || Buffer.byteLength(input.source, 'utf8') > scriptLimit) {
+      throw invalid('脚本内容必须非空且不超过 1 MiB');
+    }
+    const sha256 = createHash('sha256').update(input.source, 'utf8').digest('hex');
+    const now = this.clock().toISOString();
+    return this.store.write(async repo => {
+      await repo.activeClient(client);
+      const existing = await repo.scriptPackage(client, name, input.version, input.platform);
+      const latest = await repo.latestScriptVersion(client, name);
+      if (latest !== undefined && input.version < latest) throw conflict('历史脚本仅保留在中台备份');
+      if (existing) {
+        if (existing.sha256 !== sha256 || existing.entry !== input.entry || existing.api_version !== input.api_version) {
+          throw conflict('脚本版本已存在，请增加版本');
+        }
+        return scriptView(existing);
+      }
+      const row: ScriptPackageRow = { id: id('scr'), client_id: client, name, version: input.version, platform: input.platform,
+        entry: input.entry, source: input.source, sha256, api_version: input.api_version, created_at: now, updated_at: now };
+      await repo.insertScriptPackage(row);
+      return scriptView(row);
+    });
+  }
+
+  listScripts(client: string, name?: string) {
+    return this.store.read(async repo => {
+      await repo.activeClient(client);
+      const running = await repo.runningScriptVersions(client, this.clock());
+      const current = new Map<string, number>();
+      return (await repo.listScriptPackages(client, name?.trim() || undefined)).filter(row => {
+        const version = current.get(row.name) ?? running.get(row.name) ?? row.version;
+        current.set(row.name, version);
+        return row.version === version;
+      });
+    });
+  }
+
+  bindScript(client: string, taskTypeId: string, input: BindScript) {
+    if (!Number.isSafeInteger(input.task_type_version) || input.task_type_version < 1) throw invalid('模板版本无效');
+    const script_name = input.script_name?.trim();
+    if (!scriptName.test(script_name)) throw invalid('脚本名称无效');
+    if (!Number.isSafeInteger(input.api_version) || input.api_version < 1 || input.api_version > 100) throw invalid('脚本接口版本无效');
+    if (input.pinned_version != null) throw invalid('脚本绑定仅可使用当前版本');
+    const now = this.clock().toISOString();
+    return this.store.write(async repo => {
+      await repo.activeClient(client);
+      await repo.definition(taskTypeId, input.task_type_version);
+      const existing = await repo.taskTypeScript(client, taskTypeId, input.task_type_version);
+      const row: TaskTypeScriptRow = { client_id: client, task_type_id: taskTypeId,
+        task_type_version: input.task_type_version, script_name, api_version: input.api_version,
+        pinned_version: null, created_at: existing?.created_at ?? now, updated_at: now };
+      await repo.saveTaskTypeScript(row);
+      return bindingView(row);
+    });
+  }
+
+  getBinding(client: string, taskTypeId: string, version: number) {
+    if (!Number.isSafeInteger(version) || version < 1) throw invalid('模板版本无效');
+    return this.store.read(async repo => {
+      await repo.activeClient(client);
+      const row = await repo.taskTypeScript(client, taskTypeId, version);
+      return { binding: row ? bindingView(row) : null };
+    });
+  }
+
+  unbindScript(client: string, taskTypeId: string, version: number) {
+    if (!Number.isSafeInteger(version) || version < 1) throw invalid('模板版本无效');
+    return this.store.write(async repo => {
+      await repo.activeClient(client);
+      const removed = await repo.deleteTaskTypeScript(client, taskTypeId, version);
+      return { removed: removed > 0 };
+    });
+  }
+
+  /** The executor pulls the exact artifact locked on its own claim. */
+  scriptForClaim(who: WorkerIdentity, executorId: string, taskId: string, claimId: string) {
+    return this.store.read(async repo => {
+      const task = await repo.task(who.clientId, taskId);
+      assertHeld(task, executorId, claimId, this.clock());
+      if (!task.script) throw missing('脚本');
+      const ref = JSON.parse(task.script) as ScriptRef;
+      const pkg = await repo.scriptPackage(who.clientId, ref.name, ref.version, ref.platform);
+      if (!pkg || pkg.api_version !== ref.api_version) throw missing('执行脚本');
+      return { ...ref, sha256: pkg.sha256, source: pkg.source };
+    });
+  }
+
   async create(client: string, input: CreateTask, entry: 'api' | 'mcp' = 'api') {
     if (client !== input.client_id) throw forbidden();
     return this.store.write(async repo => {
@@ -163,6 +272,7 @@ export class TaskService {
       if (!this.supports(target, type)) {
         throw invalid('执行 Agent 尚未配置好该任务版本');
       }
+      await this.resolveScript(repo, client, type, target);
       if (plan && (!canRunOrchestration(type.id, type.version, plan, target)
         || new Set(plan.steps.map(step => step.id)).size !== plan.steps.length
         || plan.steps.some(step => !step.label.trim() || !step.description.trim()))) {
@@ -205,7 +315,7 @@ export class TaskService {
       dispatch_mode: source.daily_plan_id ? 'immediate' : legacy?.dispatch_mode ?? 'enqueue', workflow_runs: '[]',
       idempotency_key: input.idempotency_key, source: JSON.stringify(source), attempt: 0, max_attempts: timing.maxAttempts,
       planned_at, orchestration: plan ? JSON.stringify(plan) : null, scheduled_at: planned_at ?? now,
-      step_waits: waits?.length ? JSON.stringify(waits) : null,
+      step_waits: waits?.length ? JSON.stringify(waits) : null, script: null,
       executor_id: null, claim_id: null, lease_expires_at: null, started_at: null, finished_at: null,
       result: null, error: null, wait_reason: null, flow_run_id: null, flow_step: null, created_at: now, updated_at: now };
   }
@@ -548,7 +658,13 @@ export class TaskService {
   listMcpExecutors(clientId: string) {
     return this.store.read(async repo => {
       await repo.activeClient(clientId);
-      return this.boundExecutors(repo, clientId);
+      const rows = await this.boundExecutors(repo, clientId);
+      for (const row of rows) {
+        for (const type of row.supported_task_types ?? []) {
+          if (type.ready) type.ready = await this.scriptAvailable(repo, clientId, type, row);
+        }
+      }
+      return rows;
     });
   }
   executorRuns(client: string, executorIds: string[]) {
@@ -578,6 +694,42 @@ export class TaskService {
       return output;
     });
   }
+  private async resolveScript(repo: Repository, client: string, type: Pick<Definition, 'id' | 'version'>,
+    target: Pick<NativeRegistration, 'script_api' | 'platform'>, running?: Map<string, number>): Promise<ScriptRef | undefined> {
+    const binding = await repo.taskTypeScript(client, type.id, type.version);
+    if (!binding) return undefined;
+    if (target.script_api !== scriptApi) throw invalid('执行器不支持中台脚本');
+    if (binding.api_version !== target.script_api) throw invalid('执行器与绑定的脚本接口版本不兼容');
+    const latest = await repo.latestScriptVersion(client, binding.script_name);
+    if (latest === undefined) throw invalid('执行器没有可用的执行脚本');
+    const active = (running ?? await repo.runningScriptVersions(client, this.clock())).get(binding.script_name);
+    if (running && active !== undefined && active < latest) throw conflict('等待旧脚本的任务结束');
+    const platform = target.platform ?? 'any';
+    const pkg = await repo.scriptPackageFor(client, binding.script_name, active ?? latest, platform, binding.api_version);
+    if (!pkg) throw invalid('执行器没有可用的执行脚本');
+    return { name: pkg.name, version: pkg.version, platform: pkg.platform, entry: pkg.entry,
+      sha256: pkg.sha256, api_version: pkg.api_version };
+  }
+
+  private async prepareClaim(repo: Repository, client: string, now: Date, registration?: NativeRegistration) {
+    const running = await repo.runningScriptVersions(client, now);
+    return async (task: TaskRow) => {
+      try {
+        const script = await this.resolveScript(repo, client, { id: task.task_type_id, version: task.task_type_version },
+          registration ?? {}, running);
+        return { ...task, script: script ? JSON.stringify(script) : null };
+      } catch (error) {
+        if (error instanceof ApiError && (error.statusCode === 422 || error.statusCode === 409)) return undefined;
+        throw error;
+      }
+    };
+  }
+
+  private async scriptAvailable(repo: Repository, client: string, type: Pick<Definition, 'id' | 'version'>,
+    target: Awaited<ReturnType<Repository['mcpExecutors']>>[number]) {
+    try { await this.resolveScript(repo, client, type, target); return true; } catch { return false; }
+  }
+
   private async boundExecutors(repo: Repository, clientId: string) {
     const client = this.config.clients.find(c => c.id === clientId);
     return client?.mcpBindings.length ? repo.mcpExecutors(client.mcpBindings) : [];
@@ -594,9 +746,13 @@ export class TaskService {
       const project = projectId ? await repo.project(client, projectId) : undefined;
       if (project && project.task_type_id !== template) throw invalid('项目与任务模板不匹配');
       const account = project?.account_id ? await repo.account(client, project.account_id) : undefined;
-      return (await this.boundExecutors(repo, client)).filter(row => this.supports(row, type) && (!project
-        || (account?.status === 'active' && account.executor_id === row.id && row.account_ids?.includes(account.id))))
-        .map(({ id, name }) => ({ id, name }));
+      const rows = (await this.boundExecutors(repo, client)).filter(row => this.supports(row, type) && (!project
+        || (account?.status === 'active' && account.executor_id === row.id && row.account_ids?.includes(account.id))));
+      const ready: { id: string; name: string }[] = [];
+      for (const row of rows) {
+        if (await this.scriptAvailable(repo, client, type, row)) ready.push({ id: row.id, name: row.name });
+      }
+      return ready;
     });
   }
   registerNative(who: WorkerIdentity, executorId: string, registration: NativeRegistration) {
@@ -627,7 +783,9 @@ export class TaskService {
       await repo.activeClient(who.clientId);
       const executor = await repo.executor(who, executorId);
       if (!await allowsNewClaim(repo, who.clientId, registration)) return false;
-      return Boolean(await repo.nextTask(who.clientId, executor, this.clock(), 'automatic', registration));
+      const now = this.clock();
+      return Boolean(await repo.nextTask(who.clientId, executor, now, 'automatic', registration, undefined,
+        await this.prepareClaim(repo, who.clientId, now, registration)));
     });
   }
   private async claimValue(repo: Repository, task: TaskRow, type: Definition): Promise<Claim> {
@@ -638,7 +796,8 @@ export class TaskService {
     return { id: task.id, client_id: task.client_id, task_type_id: type.id, task_type_version: type.version,
       attempt: task.attempt, claim_id: task.claim_id!, params: JSON.parse(task.params), definition: type,
       site: { id: site.id, notes: site.notes }, account: account ? { id: account.id, label: account.label } : null,
-      lease_expires_at: task.lease_expires_at!, ...(task.task_name ? { task_name: task.task_name } : {}),
+      lease_expires_at: task.lease_expires_at!, ...(task.script ? { script: JSON.parse(task.script) as ScriptRef } : {}),
+      ...(task.task_name ? { task_name: task.task_name } : {}),
       ...(task.project_id ? { project_id: task.project_id } : {}),
       ...(orchestration ? { orchestration } : {}),
       ...(task.step_waits ? { step_waits: taskStepWaits(task.step_waits) } : {}),
@@ -664,6 +823,7 @@ export class TaskService {
         if (replay) {
           const prior = await repo.task(who.clientId, replay.task_id);
           assertHeld(prior, executorId, replay.id, now);
+          if (prior.script && native.registration?.script_api !== scriptApi) throw conflict('当前执行器不支持中台脚本');
           const plan = taskOrchestration(prior.orchestration);
           if (prior.step_waits && native.registration?.step_waits !== true) throw conflict('当前会话不支持该领取的步骤等待');
           if (plan && !canRunOrchestration(prior.task_type_id, prior.task_type_version, plan, native.registration)) {
@@ -673,7 +833,8 @@ export class TaskService {
         }
         if (!await allowsNewClaim(repo, who.clientId, native.registration)) return { task: null };
       }
-      const task = await repo.nextTask(who.clientId, executor, now, native?.mode, native?.registration, native?.availability);
+      const task = await repo.nextTask(who.clientId, executor, now, native?.mode, native?.registration, native?.availability,
+        await this.prepareClaim(repo, who.clientId, now, native?.registration));
       if (!task) return { task: null };
       const type = await repo.definition(task.task_type_id, task.task_type_version);
       const claimId = id('evt'), attempt = task.attempt + 1;
@@ -681,7 +842,7 @@ export class TaskService {
       const at = now.toISOString();
       const workflow_runs = this.runForClaim(task, type, executor, claimId, attempt, at);
       const patch = { executor_id: executorId, claim_id: claimId, attempt, lease_expires_at: lease, started_at: at,
-        finished_at: null, wait_reason: null, error: null, result: null, workflow_runs };
+        finished_at: null, wait_reason: null, error: null, result: null, workflow_runs, script: task.script ?? null };
       await transition(repo, task, 'running', 'worker', executorId, at, patch, null, claimId, native?.request_id);
       return { task: await this.claimValue(repo, { ...task, ...patch }, type) };
     });

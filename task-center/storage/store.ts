@@ -8,7 +8,7 @@ import type { Config, WorkerIdentity } from '../config.ts';
 import { readDefinitions, Validators } from '../definitions.ts';
 import { canRunOrchestration, conflict, forbidden, id, missing, nativeTaskType, taskOrchestration, type Account, type ArtifactKind, type ArtifactRow, type ClaimMode,
   type Definition, type EventRow, type Executor, type NativeAvailability, type NativeRegistration, type ProjectRow, type Site,
-  type Status, type TaskRow, type DailyPlanRow } from '../model.ts';
+  type Status, type TaskRow, type DailyPlanRow, type ScriptPackageRow, type ScriptPackageView, type ScriptRef, type ScriptPlatform, type TaskTypeScriptRow } from '../model.ts';
 import { initializeSchema } from './schema.ts';
 
 type Driver = { pragma: (setting: string) => unknown };
@@ -260,6 +260,54 @@ export class Repository {
   clearTemplateName(client: string, type: string) {
     return this.db('task_type_names').where({ client_id: client, task_type_id: type }).delete();
   }
+  scriptPackage(client: string, name: string, version: number, platform: ScriptPlatform) {
+    return this.db<ScriptPackageRow>('script_packages')
+      .where({ client_id: client, name, version, platform }).first();
+  }
+  /** Exact platform first, then the platform-neutral `any` artifact. */
+  async scriptPackageFor(client: string, name: string, version: number, platform: ScriptPlatform, apiVersion: number) {
+    for (const candidate of platform === 'any' ? ['any'] as const : [platform, 'any'] as const) {
+      const row = await this.db<ScriptPackageRow>('script_packages')
+        .where({ client_id: client, name, version, platform: candidate, api_version: apiVersion }).first();
+      if (row) return row;
+    }
+    return undefined;
+  }
+  async latestScriptVersion(client: string, name: string) {
+    return (await this.db<ScriptPackageRow>('script_packages').where({ client_id: client, name })
+      .orderBy('version', 'desc').first('version'))?.version;
+  }
+  async runningScriptVersions(client: string, now: Date) {
+    const rows = await this.db<TaskRow>('tasks').where({ client_id: client, status: 'running' })
+      .where('lease_expires_at', '>', now.toISOString()).whereNotNull('script').pluck('script');
+    const versions = new Map<string, number>();
+    for (const raw of rows) {
+      const { name, version } = JSON.parse(raw!) as ScriptRef;
+      versions.set(name, Math.max(version, versions.get(name) ?? version));
+    }
+    return versions;
+  }
+  listScriptPackages(client: string, name?: string) {
+    const query = this.db<ScriptPackageRow>('script_packages').where({ client_id: client });
+    if (name) query.where({ name });
+    return query.select<ScriptPackageView[]>('id', 'name', 'version', 'platform', 'entry', 'sha256', 'api_version', 'created_at')
+      .orderBy('name').orderBy('version', 'desc').orderBy('platform');
+  }
+  insertScriptPackage(row: ScriptPackageRow) {
+    return this.db<ScriptPackageRow>('script_packages').insert(row);
+  }
+  taskTypeScript(client: string, taskTypeId: string, version: number) {
+    return this.db<TaskTypeScriptRow>('task_type_scripts')
+      .where({ client_id: client, task_type_id: taskTypeId, task_type_version: version }).first();
+  }
+  saveTaskTypeScript(row: TaskTypeScriptRow) {
+    return this.db<TaskTypeScriptRow>('task_type_scripts').insert(row)
+      .onConflict(['client_id', 'task_type_id', 'task_type_version'])
+      .merge({ script_name: row.script_name, api_version: row.api_version, pinned_version: row.pinned_version, updated_at: row.updated_at });
+  }
+  deleteTaskTypeScript(client: string, taskTypeId: string, version: number) {
+    return this.db('task_type_scripts').where({ client_id: client, task_type_id: taskTypeId, task_type_version: version }).delete();
+  }
   account(client: string, accountId: string) { return this.db<Account>('accounts').where({ client_id: client, id: accountId }).first(); }
   accounts(client: string) { return this.db<Account>('accounts').where({ client_id: client }).orderBy('label').orderBy('id'); }
   async project(client: string, projectId: string) {
@@ -449,7 +497,7 @@ export class Repository {
       q.where('lease_expires_at', '<=', now).orWhere('started_at', '<=', cutoff)).pluck('id');
   }
   async nextTask(client: string, executor: Executor, now: Date, mode?: ClaimMode, registration?: NativeRegistration,
-    availability?: NativeAvailability) {
+    availability?: NativeAvailability, prepare?: (row: TaskRow) => Promise<TaskRow | undefined>) {
     const concurrent = mode && registration?.protocol_version === 1;
     const active = await this.db<TaskRow>('tasks').where({ client_id: client, executor_id: executor.id, status: 'running' })
       .select('project_id');
@@ -492,10 +540,13 @@ export class Repository {
         if (plan && !canRunOrchestration(row.task_type_id, row.task_type_version, plan, registration)) continue;
         if (row.project_id && active.some(task => task.project_id === row.project_id)
             && !(await this.project(client, row.project_id)).allow_parallel) continue;
-        if (!row.account_id) return row;
-        if (limited.has(row.account_id)) continue;
-        if (await this.withinLimits(client, row.account_id, now)) return row;
-        limited.add(row.account_id);
+        if (row.account_id && limited.has(row.account_id)) continue;
+        if (row.account_id && !await this.withinLimits(client, row.account_id, now)) {
+          limited.add(row.account_id);
+          continue;
+        }
+        const candidate = prepare ? await prepare(row) : row;
+        if (candidate) return candidate;
       }
       if (rows.length < 64) return undefined;
     }
