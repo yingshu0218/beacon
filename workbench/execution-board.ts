@@ -6,31 +6,40 @@ const statuses: Record<TaskStatus, string> = {
   pending: '排队中', running: '执行中', waiting_human: '待人工', succeeded: '已完成', failed: '失败', canceled: '已取消',
 };
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' });
-const clockFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+const clockFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const dateTimeFormat = new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeStyle: 'short' });
 
-function clock(value: string | null) {
-  return value ? `<time datetime="${esc(value)}">${clockFormat.format(new Date(value))}</time>` : '—';
+function clock(value: string | null, full = false) {
+  return value ? `<time datetime="${esc(value)}">${(full ? dateTimeFormat : clockFormat).format(new Date(value))}</time>` : '—';
+}
+
+function completion(item: BoardItem) {
+  const { completed_count: count, target_count: target } = item;
+  const unit = item.completion_unit ? ` ${esc(item.completion_unit)}` : '';
+  if (count === undefined) return target === undefined ? '—' : `目标 ${target}${unit}`;
+  if (target === undefined) return `${count}${unit}`;
+  const progress = target > 0 ? `<progress aria-label="业务完成量" max="${target}" value="${Math.min(count, target)}"></progress>` : '';
+  return `${count} / ${target}${unit}${progress}`;
 }
 
 function renderRows(items: BoardItem[], running: boolean, dispatching: ReadonlySet<string>, now: Date) {
   const title = running ? '正在执行' : '计划任务';
   const rows = items.map(item => {
     const draft = item.status === 'pending' && item.dispatch_mode === 'enqueue';
-    const status = draft ? '待发起' : item.status === 'pending' && Date.parse(item.scheduled_at) > now.getTime() ? '待到点' : statuses[item.status];
+    const scheduled = !draft && item.status === 'pending' && Date.parse(item.scheduled_at) > now.getTime();
+    const status = draft ? '待发起' : scheduled ? '待到点' : statuses[item.status];
     const project = [item.project_name, item.role_name].filter(Boolean).join(' · ');
-    const unit = esc(item.completion_unit ?? '');
-    const count = item.completed_count === undefined
-      ? item.target_count === undefined ? '—' : `目标 ${item.target_count} ${unit}`
-      : `${item.completed_count}${item.target_count === undefined ? '' : ' / ' + item.target_count} ${unit}`;
-    return `<tr><td data-label="${running ? '开始时间' : '计划时间'}">${clock(running ? item.started_at : item.planned_at)}</td>
-      <td class="board-task"><a class="task-row-link" href="#tasks/${encodeURIComponent(item.id)}">${esc(item.task_name)}</a>
-      ${project ? `<span class="task-id">${esc(project)}</span>` : ''}</td>
-      ${running ? `<td data-label="执行 Agent">${esc(item.executor_name ?? '—')}</td>` : ''}<td data-label="当前节点">${esc(item.current_step ?? '—')}</td><td data-label="完成量">${count}</td>
-      <td class="board-status"><span class="task-badge" data-state="${item.status}"><i></i>${status}</span>
+    return `<tr><th scope="row"><a class="task-row-link" href="#tasks/${encodeURIComponent(item.id)}">${esc(item.task_name)}</a>
+      ${project ? `<span class="task-id">${esc(project)}</span>` : ''}</th>
+      <td data-label="当前节点">${esc(item.current_step ?? '—')}</td><td class="board-count readout" data-label="完成量">${completion(item)}</td>
+      ${running ? `<td data-label="执行 Agent">${esc(item.executor_name ?? '—')}</td>` : ''}
+      <td class="readout" data-label="${running ? '开始时间' : '计划时间'}">${clock(running ? item.started_at : item.planned_at, running)}</td>
+      <td class="board-status"><span class="task-badge" data-state="${item.status}"${scheduled ? ' data-tone="scheduled"' : ''}><i></i>${status}</span>
       ${draft ? `<button type="button" class="btn sm" data-dispatch="${esc(item.id)}" ${dispatching.has(item.id) ? 'disabled' : ''}>发起执行</button>` : ''}</td></tr>`;
   }).join('');
-  return rows ? `<div class="panel"><div class="task-table"><table class="tbl" aria-label="${title}"><thead><tr>
-      <th>${running ? '开始时间' : '计划时间'}</th><th>执行单</th>${running ? '<th>执行 Agent</th>' : ''}<th>当前节点</th><th>完成量</th><th>状态</th>
+  return rows ? `<div class="panel"><div class="task-table"><table class="tbl stack-table" data-board="${running ? 'running' : 'planned'}" aria-label="${title}">
+    <colgroup><col class="board-col-task"><col class="board-col-step"><col class="board-col-count">${running ? '<col class="board-col-agent">' : ''}<col class="board-col-time"><col></colgroup><thead><tr>
+      <th>执行单</th><th>当前节点</th><th>完成量</th>${running ? '<th>执行 Agent</th>' : ''}<th>${running ? '开始时间' : '计划时间'}</th><th>状态</th>
     </tr></thead><tbody>${rows}</tbody></table></div></div>` : '';
 
 }
@@ -57,9 +66,9 @@ export function renderExecutionBoard(board: ExecutionBoard, dispatching: Readonl
     <p class="sub">${dateFormat.format(now)} · ${esc(Intl.DateTimeFormat().resolvedOptions().timeZone)}</p></div>
     <div class="right"><a href="#execution-board/plan" class="btn primary">编排今日任务</a></div></header>
     ${error ? `<p class="notice" role="alert">${esc(error)}</p>` : ''}
-    <section class="board-section"><div class="section-title"><h2>正在执行</h2><span class="sub">${board.running.length} 单</span></div>
+    <section class="board-section"><div class="section-title"><h2>正在执行</h2><span class="section-count">${board.running.length} 单</span></div>
     ${renderRows(board.running, true, dispatching, now) || empty('当前没有正在执行的任务。')}</section>
-    <section class="board-section"><div class="section-title"><h2>今日计划</h2><span class="sub">${board.planned.length} 单</span></div>
+    <section class="board-section"><div class="section-title"><h2>今日计划</h2><span class="section-count">${board.planned.length} 单</span></div>
     ${groups || empty('今天还没有计划执行的任务。')}</section></section>`;
 }
 

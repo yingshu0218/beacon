@@ -1,5 +1,6 @@
 import { pluginStatus, approveDevice, publishRelease, loadDeviceManagement, type DeviceManagement, ApiFailure, endSession, loadExecutorOverview, readSession, type Device, type ExecutorOverview, type WebSession } from './api.ts';
 import { taskViews } from './tasks.ts';
+import { browserStatus, renderOverview } from './overview.ts';
 import { legacyPostingNodes, locateFlowStep, observationActionNodes, postingNodes, refreshActionClocks, renderActionDetails, renderActionFlow, tracedActionNodes } from './action-flow.ts';
 
 const titles: Record<string, string> = { overview: '总览', waiting: '待处理', tasks: '任务', 'execution-board': '任务执行看板', clients: '客户',
@@ -47,7 +48,7 @@ function heading(title: string, hint: string) {
   return '<div class="ov-hello"><div><h1>' + escapeText(title) + '</h1><div class="sub">' + escapeText(hint) + '</div></div></div>';
 }
 function authPage() {
-  const wordmark = '<div class="login-wordmark">' + brand + '<span>Beacon 任务中心</span></div>';
+  const wordmark = '<div class="login-wordmark"><span class="brand-mark">' + brand + '</span><span>Beacon 任务中心</span></div>';
   if (!secure || checking) return '<section class="login-wrap"><div class="login-card">' + wordmark
     + '<p role="status">' + (secure ? '正在读取登录状态…' : '请使用 HTTPS 地址访问工作台。') + '</p></div></section>';
   return '<section class="login-wrap"><form class="login-card" id="login" method="post">' + wordmark + '<h1 class="login-title">管理员登录</h1>'
@@ -70,7 +71,7 @@ function deviceCard(device: Device) {
     + '<span>' + (observed.status === 'running' ? 'DSH 观察 · 执行中' : 'DSH 观察 · 当前空闲') + '</span>'
     + (active && observed.status === 'running' ? '<p>当前节点 · ' + escapeText(active) + '</p>' : '')
     + '<p><a href="#employees/' + encodeURIComponent(device.id) + '">查看动作流</a></p></section>' : '';
-  const browser = device.presence ? { ready: '浏览器就绪', offline: '浏览器离线', unconfigured: '浏览器待配置' }[device.presence.browser] : '浏览器状态未知';
+  const browser = browserStatus(device);
   const running = runs.map(run => `<li><a href="#tasks/${encodeURIComponent(run.id)}">
       <strong>${escapeText(run.role_name ?? run.task_name)}${run.role_name ? ' · ' + escapeText(run.template_name) : ''}</strong></a>
       ${run.project_name ? `<span>${escapeText(run.project_name)}</span>` : ''}
@@ -87,18 +88,6 @@ function deviceCard(device: Device) {
     + (running ? '<ul class="employee-runs">' + running + '</ul>' : '<p class="employee-summary">当前没有正在执行的 Beacon 单。</p>')
     + observation
     + '<div class="ec-meta"><span>最近确认</span><time datetime="' + escapeText(device.last_heartbeat_at) + '">' + escapeText(time(device.last_heartbeat_at)) + '</time></div></details>';
-}
-function overview(rows: Device[]) {
-  const online = rows.filter(row => row.status === 'online').length;
-  const counts = [['已接入', rows.length], ['在线', online], ['离线', rows.length - online]] as const;
-  const metrics = counts.map(([label, count]) => '<a href="#executors" class="ov-kpi"><div class="hd">' + label
-    + '</div><div class="bd"><div class="v">' + count + '<small>台</small></div></div></a>').join('');
-  const latest = rows.map(row => row.last_heartbeat_at).sort().at(-1);
-  return '<section class="page">' + heading('总览', new Date().toLocaleDateString('zh-CN', { dateStyle: 'full' }) + ' · 当前客户')
-    + '<div class="ov-health"><span class="orb" aria-hidden="true">✓</span><div><div class="tt">工作台已连接</div><div class="ds">'
-    + (latest ? '最近一次设备确认于 ' + escapeText(time(latest)) : '等待第一台执行器建立 MCP 连接。')
-    + '</div></div></div><div class="ov-kpis fleet-metrics">' + metrics + '</div>'
-    + '<div class="section-title"><h2>AI 员工</h2><a href="#employees">查看全部</a></div>' + roster(rows, false) + '</section>';
 }
 function executorTable(rows: Device[], connectorVersion: string | null, management?: DeviceManagement) {
   const pending = management?.devices.map(device =>
@@ -124,14 +113,14 @@ function executorTable(rows: Device[], connectorVersion: string | null, manageme
     + '<th>任务能力</th><th>并发上限</th><th>最近确认</th><th>执行器 ID</th></tr></thead>'
     + '<tbody>' + body + '</tbody></table>' + (rows.length ? '' : empty('尚无已接入设备', '在本机 DSH 中启用 Beacon MCP 服务后，设备会显示在这里。')) + '</div></section>';
 }
-function roster(rows: Device[], canFilter: boolean) {
+function roster(rows: Device[]) {
   const online = rows.filter(row => row.status === 'online').length;
   const counts = { all: rows.length, online, offline: rows.length - online };
   const labels = { all: '全部', online: '在线', offline: '离线' };
-  const filters = canFilter ? '<div class="emp-bar"><div class="emp-seg">'
+  const filters = '<div class="emp-bar"><div class="emp-seg" aria-label="筛选设备">'
     + (Object.keys(labels) as Array<keyof typeof labels>).map(key => '<button data-filter="' + key + '" data-on="' + (key === filter)
-      + '">' + labels[key] + '<span class="c">' + counts[key] + '</span></button>').join('') + '</div></div>' : '';
-  const shown = canFilter && filter !== 'all' ? rows.filter(row => row.status === filter) : rows;
+      + '" aria-pressed="' + (key === filter) + '">' + labels[key] + '<span class="c">' + counts[key] + '</span></button>').join('') + '</div></div>';
+  const shown = filter === 'all' ? rows : rows.filter(row => row.status === filter);
   const content = shown.length ? shown.map(deviceCard).join('') : '<div class="panel roster-empty">' + (rows.length
     ? empty('这个状态下没有设备', '可以切换筛选条件查看其他设备。')
     : empty('等待第一台执行器接入', '在本机 DSH 启用 Beacon MCP 连接后，这里会自动出现设备名称和在线状态。')) + '</div>';
@@ -144,7 +133,7 @@ function fleet(page: string, rows: Device[]) {
   const summary = '<div class="emp-hero"><div><h1>' + titles[page] + '</h1><div class="sub">' + subtitle + '</div></div>'
     + '<div class="emp-hero-nums">' + metric('已接入', rows.length) + '<div class="div"></div>' + metric('在线', online)
     + '<div class="div"></div>' + metric('离线', rows.length - online) + '</div></div>';
-  return '<section class="emp-page">' + summary + roster(rows, true) + '</section>';
+  return '<section class="page emp-page">' + summary + roster(rows) + '</section>';
 }
 function observedDetail(device: Device | undefined, requested?: string) {
   const observation = device?.presence?.observed_session;
@@ -177,7 +166,7 @@ function observedDetail(device: Device | undefined, requested?: string) {
 }
 
 function content(page: string, { executors: rows, connectorVersion, management }: ExecutorOverview) {
-  if (page === 'overview') return overview(rows);
+  if (page === 'overview') return renderOverview(rows, new Date());
   if (page === 'executors') return executorTable(rows, connectorVersion, management);
   if (page === 'employees') {
     const [, observed, run] = location.hash.split('/');
@@ -202,7 +191,7 @@ function render() {
     const key = link.hash.slice(1);
     const active = link.closest('.pv') && key === 'overview' ? !['client', 'screen'].includes(page) : key === page;
     link.dataset.on = String(active);
-    if (active) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
+    if (active) link.setAttribute('aria-current', link.closest('.pv') ? 'true' : 'page'); else link.removeAttribute('aria-current');
   }
   logout.hidden = !session;
   connection.dataset.ok = String(Boolean(session && executorOverview && !error));
@@ -369,13 +358,24 @@ logout.addEventListener('click', async () => {
 });
 authChanges?.addEventListener('message', () => { void restoreSession(); });
 const theme = document.documentElement;
-theme.dataset.theme = localStorage.getItem('bc.theme') === 'dark' ? 'dark' : '';
-document.querySelector('#theme')!.addEventListener('click', () => {
-  theme.dataset.theme = theme.dataset.theme === 'dark' ? '' : 'dark'; localStorage.setItem('bc.theme', theme.dataset.theme);
+const themeButton = document.querySelector<HTMLButtonElement>('#theme')!;
+function showTheme(dark: boolean) {
+  theme.dataset.theme = dark ? 'dark' : '';
+  themeButton.setAttribute('aria-pressed', String(dark));
+}
+showTheme(localStorage.getItem('bc.theme') === 'dark');
+themeButton.addEventListener('click', () => {
+  showTheme(theme.dataset.theme !== 'dark'); localStorage.setItem('bc.theme', theme.dataset.theme!);
 });
-app.dataset.nav = localStorage.getItem('bc.nav') === 'collapsed' ? 'collapsed' : 'expanded';
-document.querySelector('#collapse')!.addEventListener('click', () => {
-  app.dataset.nav = app.dataset.nav === 'collapsed' ? 'expanded' : 'collapsed'; localStorage.setItem('bc.nav', app.dataset.nav);
+const collapse = document.querySelector<HTMLButtonElement>('#collapse')!;
+function showNavigation(expanded: boolean) {
+  app.dataset.nav = expanded ? 'expanded' : 'collapsed';
+  collapse.setAttribute('aria-expanded', String(expanded));
+  collapse.querySelector('.tx')!.textContent = expanded ? '收起' : '展开';
+}
+showNavigation(localStorage.getItem('bc.nav') !== 'collapsed');
+collapse.addEventListener('click', () => {
+  showNavigation(app.dataset.nav !== 'expanded'); localStorage.setItem('bc.nav', app.dataset.nav!);
 });
 for (const key of ['bc.app', 'bc.route', 'bc.client', 'bc.logged']) localStorage.removeItem(key);
 window.addEventListener('hashchange', () => { filter = 'all'; render(); main.scrollTop = 0; });

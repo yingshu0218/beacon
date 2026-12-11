@@ -3,6 +3,40 @@ import { test } from 'node:test';
 import { randomBytes } from 'node:crypto';
 import { createTask, dispatchTask, loadArtifact, loadExecutorOverview, loadExecutors, loadTaskList } from '../workbench/api.ts';
 
+test('总览从同一批设备计算在线数，并区分无上报与执行数为零', async () => {
+  const { renderOverview } = await import('../workbench/overview.ts');
+  const now = new Date('2026-01-02T08:00:00Z');
+  const base = { kinds: ['dsh'], last_heartbeat_at: now.toISOString() };
+  const html = renderOverview([
+    { ...base, id: 'exe_online', name: '上海 <01>', status: 'online', active_executions: [],
+      presence: { browser: 'ready', ordinary_running: 3, reported_at: now.toISOString() } },
+    { ...base, id: 'exe_offline', name: '杭州', status: 'offline' },
+  ], now);
+  assert.match(html, /已接入[\s\S]*?<strong>2<\/strong>/);
+  assert.match(html, /在线[\s\S]*?<strong>1<\/strong>/);
+  assert.match(html, /离线[\s\S]*?<strong>1<\/strong>/);
+  assert.match(html, /上海 &lt;01&gt;/);
+  assert.match(html, /浏览器就绪[\s\S]*?data-label="执行中">0<\/td>/);
+  assert.match(html, /浏览器状态未知[\s\S]*?data-label="执行中">—<\/td>/);
+  assert.match(renderOverview([], now), /等待第一台执行器接入/);
+});
+
+test('看板仅在同时知道目标和实际完成量时展示进度条', async () => {
+  const { renderExecutionBoard } = await import('../workbench/execution-board.ts');
+  const now = new Date('2026-01-02T08:00:00Z');
+  const at = now.toISOString();
+  const row = { id: 'task_example', task_name: '核对任务', status: 'running', dispatch_mode: 'immediate',
+    scheduled_at: at, started_at: at, planned_at: null, finished_at: null, wait_reason: null, executor_name: 'DSH',
+    target_executor_id: 'exe_example', project_name: null, role_name: null, current_step: '核对入口', completion_unit: '次' } as const;
+  const render = (counts: { completed_count?: number; target_count?: number }) =>
+    renderExecutionBoard({ running: [{ ...row, ...counts }], planned: [] }, new Set(), undefined, now);
+  assert.match(render({ completed_count: 0, target_count: 5 }), /0 \/ 5 次[\s\S]*?<progress[^>]*max="5"[^>]*value="0"/);
+  assert.match(render({ completed_count: 7, target_count: 5 }), /7 \/ 5 次[\s\S]*?<progress[^>]*max="5"[^>]*value="5"/);
+  assert.match(render({ target_count: 5 }), /目标 5 次/);
+  assert.doesNotMatch(render({ target_count: 5 }), /<progress/);
+  assert.doesNotMatch(render({ completed_count: 3 }), /<progress/);
+});
+
 test('工作台只从管理接口取当前客户的设备，鉴权失败或网络故障不能变成空列表', async () => {
   const credential = randomBytes(32).toString('hex');
   const response = await loadExecutors(credential, async (url, init) => {

@@ -66,14 +66,15 @@ function projectCards(rows: Project[]) {
 }
 
 function renderList(data: TaskPage, state: View) {
-  const rows = data.tasks.map(item => `<tr><td><a class="task-row-link" href="${taskLink(item.id)}">${esc(item.task_name ?? item.task_type_name)}</a>
-    <span class="task-id">${item.role_name ? esc(item.role_name) + ' · ' : ''}${esc(item.task_type_name)} · v${item.task_type_version}</span></td><td>${esc(item.executor_name ?? item.target_executor_name ?? '—')}</td><td>${badge(item)}</td>
-    <td>${item.attempt || '—'}</td><td>${timestamp(item.created_at)}</td><td>${mayDispatch(item) ?
+  const rows = data.tasks.map(item => `<tr><th scope="row"><a class="task-row-link" href="${taskLink(item.id)}">${esc(item.task_name ?? item.task_type_name)}</a>
+    <span class="task-id">${item.role_name ? esc(item.role_name) + ' · ' : ''}${esc(item.task_type_name)} · v${item.task_type_version}</span></th>
+    <td data-label="执行 Agent">${esc(item.executor_name ?? item.target_executor_name ?? '—')}</td><td data-label="状态">${badge(item)}</td>
+    <td data-label="尝试" class="readout">${item.attempt || '—'}</td><td data-label="创建时间" class="readout">${timestamp(item.created_at)}</td><td>${mayDispatch(item) ?
       `<button type="button" class="btn sm" data-dispatch="${esc(item.id)}" ${state.dispatching.has(item.id) ? 'disabled' : ''}>发起执行</button>` : ''}</td></tr>`).join('');
   const selector = state.waiting ? '' : `<label class="task-filter">状态<select class="input" id="task-status-filter">
     <option value="">全部状态</option>${Object.entries(statuses).map(([id, label]) =>
       `<option value="${id}" ${id === state.status ? 'selected' : ''}>${id === 'pending' ? '待发起或待领取' : label}</option>`).join('')}</select></label>`;
-  const content = rows ? `<div class="task-table"><table class="tbl"><thead><tr><th>任务</th><th>执行 Agent</th><th>状态</th>
+  const content = rows ? `<div class="task-table"><table class="tbl stack-table" aria-label="执行记录"><thead><tr><th>任务</th><th>执行 Agent</th><th>状态</th>
     <th>尝试</th><th>创建时间</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>`
     : `<div class="empty"><div class="t">${state.waiting ? '没有待人工任务' : '没有符合条件的任务'}</div></div>`;
   const previous = state.before.length > 0;
@@ -198,21 +199,23 @@ function renderDetail(detail: TaskDetail, selectedClaim?: string, dispatching = 
   const historyActions = project && task.status !== 'running' ? `<div class="run-actions">
     <a class="btn sm" href="${project}/new">开启新会话</a>
     ${run?.session_id && run.finished_at ? `<a class="btn sm" href="${project}/new/${encodeURIComponent(task.id)}/${encodeURIComponent(run.claim_id)}">继续原会话</a>` : ''}</div>` : '';
-  return `<section class="wfd"><div class="wfd-left"><header class="wfd-head"><a class="wfd-back" href="${project ?? templateLink(task.task_type_id)}" aria-label="返回执行记录">‹</a>
-    <div><h1>${esc(task.task_name ?? templateName)} ${badge(task)}</h1>
+  return `<section class="wfd"><div class="wfd-left"><header class="wfd-head"><a class="task-back" href="${project ?? templateLink(task.task_type_id)}">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M14 8H2m5-5L2 8l5 5"/></svg>返回执行记录</a>
+    <h1>${esc(task.task_name ?? templateName)} ${badge(task)}</h1>
       <div class="wfd-meta"><span class="mono">${esc(task.id)}</span><span>${esc(templateName)} · v${task.task_type_version}</span>
       ${task.role_name ? `<span>${esc(task.role_name)}</span>` : ''}${assignment || `<span>${modes[task.dispatch_mode]}</span>`}
       ${task.planned_at ? `<span>计划执行 ${timestamp(task.planned_at)}</span>` : ''}
-      ${goal?.due_at ? `<span>目标截止 ${timestamp(goal.due_at)}</span>` : ''}</div></div></header>
-    <div class="wfd-scroll"><div class="wfd-flow-head"><h2>动作流</h2>${runSelect}</div>${historyActions}
+      ${goal?.due_at ? `<span>目标截止 ${timestamp(goal.due_at)}</span>` : ''}</div></header>
+    <div class="wfd-scroll">${historyActions}
     ${mayDispatch(task) ? `<div class="run-actions"><button type="button" class="btn primary" data-dispatch="${esc(task.id)}" ${dispatching ? 'disabled' : ''}>发起执行</button></div>` : ''}
     ${actionError ? `<p class="notice" role="alert">${esc(actionError)}</p>` : ''}
-    ${receipt ? `<p class="task-callout" data-state="${task.status}" role="status">${esc(receipt)}</p>` : ''}${flowView}
+    ${receipt ? `<p class="task-callout" data-state="${task.status}" role="status">${esc(receipt)}</p>` : ''}
+    <section class="panel wfd-flow-panel"><div class="wfd-flow-head"><h2>动作流</h2>${runSelect}</div>${flowView}</section>
     <div class="task-details">${definition.executor_configured ? '' : `<details><summary>输入参数</summary>${json(task.params)}</details>`}
       ${finalResult === null ? '' : `<details open><summary>结构化结果</summary>${json(finalResult)}</details>`}${allEvidence}</div></div></div>
     <aside class="wfd-right" aria-label="Agent 实时进展"><header class="wfd-r-head"><h2>Agent 实时进展</h2>
       ${active ? '<span class="agent-live"><i></i>执行中</span>' : ''}</header><div class="wfd-r-scroll">
-    <div class="agent-card"><div class="agent-top"><span class="agent-avatar" aria-hidden="true">D</span><div><strong>${esc(run?.executor_name ?? task.target_executor_name ?? 'DSH')}</strong>
+    <div class="agent-card"><div class="agent-top"><div><strong>${esc(run?.executor_name ?? task.target_executor_name ?? 'DSH')}</strong>
       <div>${run ? (run.status === 'pending' ? '已安排重试' : statuses[run.status]) : mayDispatch(task) ? '等待发起' : '等待执行器领取'}</div></div>${percent}</div>
       ${steps.length ? `<progress max="${steps.length}" value="${complete}" aria-label="已完成步骤"></progress>` : ''}
       ${run ? `<div class="agent-time">${timestamp(run.started_at)} · 尝试 ${run.attempt}/${task.max_attempts}</div>` : ''}
@@ -235,16 +238,13 @@ export function taskViews(main: HTMLElement, expired: () => void) {
   function draw(state: View, html: string) {
     if (state !== view || state.snapshot === html) return;
     state.snapshot = html;
-    const positions = ['.wfd-scroll', '.wfd-r-scroll'].map(selector => main.querySelector(selector)?.scrollTop);
+    const scrollTop = main.scrollTop;
     const canvasLeft = main.querySelector('.flow-canvas')?.scrollLeft ?? 0;
     main.innerHTML = html;
     refreshActionClocks(main);
     const canvas = main.querySelector('.flow-canvas');
     if (canvas) canvas.scrollLeft = canvasLeft;
-    ['.wfd-scroll', '.wfd-r-scroll'].forEach((selector, index) => {
-      const section = main.querySelector(selector);
-      if (section) section.scrollTop = positions[index] ?? 0;
-    });
+    main.scrollTop = scrollTop;
   }
 
   function updateAgentOptions(state: View) {
