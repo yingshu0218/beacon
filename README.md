@@ -53,13 +53,13 @@ installer=$(curl -fsS https://test.fpigeon.fun/downloads/beacon-dsh/install.sh) 
 ```sh
 npm run dsh:build
 '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh' \
-  plugin --profile desktop add "$PWD/worker-dsh/dist/beacon-dsh-plugin-1.28.5.tgz"
+  plugin --profile desktop add "$PWD/worker-dsh/dist/beacon-dsh-plugin-1.28.6.tgz"
 ```
 
 Windows 上安装 Windows 版 Ego Browser，并使用当前 DSH 安装提供的 `dsh` 命令。可使用从源码构建并复制到 Windows 的安装包，也可在本机运行 `npm run dsh:build` 后安装。以下 PowerShell 命令从仓库根目录运行，`desktop` 换为实际使用的 Profile。
 
 ```powershell
-$beaconBundle = (Resolve-Path .\worker-dsh\dist\beacon-dsh-plugin-1.28.5.tgz).Path
+$beaconBundle = (Resolve-Path .\worker-dsh\dist\beacon-dsh-plugin-1.28.6.tgz).Path
 dsh plugin --profile desktop add $beaconBundle
 ```
 
@@ -90,6 +90,8 @@ dsh plugin --profile desktop add $beaconBundle
 
 启动 DSH 时通过环境提供 `BEACON_DSH_TOKEN`。令牌在服务端 `BEACON_CLIENTS.workers` 上绑定当前客户与设备并设置 `mcp_kind: "dsh"`。插件沿用该 DSH Profile 的默认业务模型。任务会话使用插件在该会话作用域注册的任务入口工具。
 
+任务规范上报 Skill `beacon-task-report` 随插件安装和更新。重启 DSH 后，在启用了 Beacon 的 Profile 中开启普通会话，输入「用 beacon-task-report 上报本机已运行的任务」。
+
 `egoProfileId` 在 DSH 插件本机配置中指定招聘浏览器 Profile。`liepinEntryUrl` 可设置猎聘入口，缺省使用 `https://h.liepin.com/job/showlistpage`。`egoCommand` 可覆盖 Ego Browser 命令的绝对路径。插件连接后登记支持的任务版本和本地配置状态，直接使用已有的 Ego 登录态。
 
 任务对话开在哪个工作区由 `sessionDirectory` 决定，默认 `~/Documents/deepseek-harness/beacon-tasks`，与日常会话分开；可用 `sessionDirectories` 按任务类型覆盖（`{ liepin_job_post: '/path/to/工作区' }`），未配置的类型回落到默认目录。面板里每个任务只读显示当前生效目录。
@@ -104,7 +106,7 @@ dsh plugin --profile desktop add $beaconBundle
 
 ```sh
 npm run dsh:build
-node worker-dsh/sign-package.ts https://example.org/downloads/beacon-dsh-plugin-1.28.5.tgz 1.22.0
+node worker-dsh/sign-package.ts https://example.org/downloads/beacon-dsh-plugin-1.28.6.tgz 1.22.0
 ```
 
 替换示例网址和最低兼容版本。将同一份 tgz 放到可直接下载的 HTTPS 地址，再到工作台「执行器」上传生成的 `.tgz.json`。设备每五分钟检查一次，空闲时安装，安装失败会尝试重新安装原包。请保留原始 tgz 和 DSH Profile 中的本地文件依赖。安装完成后按插件提示重启 DSH，在工作台确认设备回报的版本。Windows 默认调用 `dsh.exe`，可通过 `BEACON_DSH_CLI` 提供 CLI 可执行文件的绝对路径。配置 `updatePolicy: manual` 可跳过普通自动升级，低于最低版本的设备仍须更新。

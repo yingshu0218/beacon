@@ -23,6 +23,8 @@ for (const name of ['chat.js', 'screening.js']) {
 }
 // 执行脚本随插件走：一台机器只装插件就能执行，不依赖工作区里的代码
 await cp(path('./native/vendor/'), path('./dist/plugin/vendor/'), { recursive: true });
+const reportSkill = 'beacon-task-report/SKILL.md';
+await cp(path('../.agents/skills/' + reportSkill), path('./dist/plugin/skills/' + reportSkill));
 if (process.env.BEACON_RELEASE_PUBLIC_KEY) {
   const key = createPublicKey(process.env.BEACON_RELEASE_PUBLIC_KEY);
   if (key.asymmetricKeyType !== 'ed25519') throw new Error('发布验签需要 Ed25519 公钥');

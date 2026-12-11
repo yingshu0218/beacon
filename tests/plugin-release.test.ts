@@ -112,3 +112,23 @@ test('自动升级前保护本机新增模块和修改过的脚本，保留运�
   await writeFile(join(root, 'vendor', 'flow.js'), 'changed');
   await assert.rejects(verifyInstalledFiles(root), /本机/);
 });
+
+test('自动升级前校验随插件发布的 Skill 正文', async t => {
+  const { snapshotPlugin, verifyInstalledFiles } = await import('../worker-dsh/native/installed-files.ts');
+  const { mkdtemp, mkdir, rm, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const root = await mkdtemp(join(tmpdir(), 'beacon-skill-integrity-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const directory = join(root, 'skills', 'beacon-task-report');
+  const skill = join(directory, 'SKILL.md');
+  await mkdir(directory, { recursive: true });
+  await writeFile(skill, 'original');
+  const expected = await snapshotPlugin(root);
+  await writeFile(join(root, 'installed-files.json'), JSON.stringify(expected));
+  await verifyInstalledFiles(root);
+  await writeFile(skill, 'changed');
+  await assert.rejects(verifyInstalledFiles(root), /本机/);
+  await rm(skill);
+  await assert.rejects(verifyInstalledFiles(root), /本机/);
+});

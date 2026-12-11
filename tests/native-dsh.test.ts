@@ -18,6 +18,11 @@ test('DSH 安装包声明原生 Bundle，由 Bundle 插入插件条目', async (
   assert.ok(manifest.files.includes('cordis.patch.yml'));
 });
 
+test('DSH 安装包允许分发官方任务上报 Skill', async () => {
+  const manifest = JSON.parse(await readFile(new URL('../worker-dsh/native/package.json', import.meta.url), 'utf8'));
+  assert.ok(manifest.files.includes('skills/beacon-task-report/SKILL.md'));
+});
+
 test('Ego Browser 适配实际 CLI 写到 stderr 的结构化响应', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'beacon-ego-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

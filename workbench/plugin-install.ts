@@ -1,4 +1,4 @@
-const version = '1.28.5';
+const version = '1.28.6';
 
 export function pluginInstallInstruction(origin: string): string {
   const base = new URL('/downloads/beacon-dsh/', origin).href;

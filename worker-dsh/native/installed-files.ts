@@ -12,7 +12,7 @@ export async function snapshotPlugin(root: string) {
       if (entry.isSymbolicLink()) throw new Error('本机插件包含链接，暂停升级');
       if (entry.isDirectory()) {
         await visit(name + '/');
-      } else if (entry.isFile() && /\.(?:[mc]?js|json|pem|yml|svg)$/.test(name)) {
+      } else if (entry.isFile() && (/\.(?:[mc]?js|json|pem|yml|svg)$/.test(name) || /^skills\/[^/]+\/SKILL\.md$/.test(name))) {
         files[name] = createHash('sha256').update(await readFile(join(root, name))).digest('hex');
       }
     }

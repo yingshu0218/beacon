@@ -1,6 +1,7 @@
 import { updateCheck } from './update-check.ts';
 import { deviceEnrollment } from './enrollment.ts';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
@@ -31,7 +32,7 @@ import { PostingJournal, validPostingJournal } from './posting-journal.ts';
 import { log } from './log.ts';
 
 export const name = 'beacon-native';
-export const inject = ['agents', 'agentLoop', 'agentDefaultModel', 'sessionController', 'tools', 'credentials'];
+export const inject = ['agents', 'agentLoop', 'agentDefaultModel', 'sessionController', 'tools', 'credentials', 'skills'];
 
 interface ToolHost {
   register(tool: {
@@ -57,6 +58,7 @@ interface CommandHost {
 // The runtime supplies these Cordis services. The package does not load a second copy of DSH.
 interface DshHost {
   tools: ToolHost;
+  skills: { register(skill: { name: string; description: string; content: string; source: 'bundled' }): () => void };
   credentials: { resolve(ref: string): Promise<{ source: string; value: string } | undefined> };
   agentDefaultModel: { currentSelection(): ModelSelection };
   agents: {
@@ -207,6 +209,17 @@ function dshSession(ctx: DshHost, sessionSettings: SessionSettings,
       finally { managed.delete(sessionId); }
     }
   };
+}
+
+function registerTaskReportSkill(skills: DshHost['skills']) {
+  const name = 'beacon-task-report';
+  const file = new URL('./skills/' + name + '/SKILL.md', import.meta.url);
+  const raw = readFileSync(file, 'utf8');
+  const parts = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]+)$/.exec(raw);
+  const description = parts?.[1]?.match(/^description: (.+)$/m)?.[1]?.trim();
+  const content = parts?.[2]?.trim();
+  if (!description || !content) throw new Error('Beacon 任务上报 Skill 格式无效');
+  skills.register({ name, description, content, source: 'bundled' });
 }
 
 export function apply(ctx: DshHost, config: Config) {
@@ -444,6 +457,7 @@ export function apply(ctx: DshHost, config: Config) {
     active: worker.claims(),
     history: worker.history(),
   });
+  registerTaskReportSkill(ctx.skills);
   ctx.tools.register({ name: 'beacon_claim_next', parameters: {}, output: textOutput, timeoutMs: 60_000,
     description: '用户明确说「领取 Beacon 下一单」时调用一次。返回任务编号，或提示设备忙、浏览器离线或无单。任务在专用会话执行。',
     async execute() {

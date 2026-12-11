@@ -1,6 +1,6 @@
 {
   "name": "@beacon/dsh-plugin",
-  "version": "1.28.5",
+  "version": "1.28.6",
   "private": true,
   "description": "Beacon task queue and read-only recruitment workflow for DeepSeek Harness",
   "type": "module",
@@ -11,7 +11,7 @@
     "./icon": "./icon.svg",
     "./package.json": "./package.json"
   },
-  "files": ["*.js", "release-public.pem", "installed-files.json", "cordis.patch.yml", "icon.svg", "vendor/*.js", "vendor/*.mjs", "vendor/*.json"],
+  "files": ["*.js", "release-public.pem", "installed-files.json", "cordis.patch.yml", "icon.svg", "vendor/*.js", "vendor/*.mjs", "vendor/*.json", "skills/beacon-task-report/SKILL.md"],
   "engines": { "node": ">=22.18.0" },
   "dependencies": { "@modelcontextprotocol/sdk": "1.32.2" },
   "dsh": {
