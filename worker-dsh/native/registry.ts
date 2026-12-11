@@ -169,6 +169,8 @@ export class ModuleRegistry {
  */
 export function sessionInstruction(task: Claim, module: BeaconModule) {
   const business = task.definition.instructions?.trim();
-  const call = `立即调用 ${module.session.toolName} 一次，按工具返回的真实结果用中文简短汇报。`;
+  const call = module.session.repeatable
+    ? `在每一步使用 ${module.session.toolName}，完成后调用 ${module.session.finalOp ?? "finish"} 收尾。`
+    : `立即调用 ${module.session.toolName} 一次，按工具返回的真实结果用中文简短汇报。`;
   return business ? `${business}\n\n当前任务编号 ${task.id}。${call}` : module.session.instruction(task.id);
 }

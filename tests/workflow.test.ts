@@ -67,9 +67,11 @@ test('入口 MCP 用已有模板创建执行，插件声明步骤，模板汇总
     return reply.structuredContent as Record<string, any>;
   }
   const { templates } = await value('beacon_list_templates');
-  assert.equal(templates[0].version, 3);
-  assert.equal(templates[0].completion_unit, '次核对');
-  assert.equal('workflow' in templates[0], false);
+  const template = templates.find((item: { id: string }) => item.id === typeId);
+  assert.ok(template);
+  assert.equal(template.version, 3);
+  assert.equal(template.completion_unit, '次核对');
+  assert.equal('workflow' in template, false);
   const goal = { target_count: 1, due_at: '2026-01-02T00:00:00.000Z' };
   const assignment = { task_type_id: typeId, task_name: '核对猎聘招聘端', target_executor_id: executor_id,
     idempotency_key: randomUUID(), goal };

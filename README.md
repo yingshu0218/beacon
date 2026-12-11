@@ -53,13 +53,13 @@ installer=$(curl -fsS https://test.fpigeon.fun/downloads/beacon-dsh/install.sh) 
 ```sh
 npm run dsh:build
 '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh' \
-  plugin --profile desktop add "$PWD/worker-dsh/dist/beacon-dsh-plugin-1.28.4.tgz"
+  plugin --profile desktop add "$PWD/worker-dsh/dist/beacon-dsh-plugin-1.28.5.tgz"
 ```
 
 Windows 上安装 Windows 版 Ego Browser，并使用当前 DSH 安装提供的 `dsh` 命令。可使用从源码构建并复制到 Windows 的安装包，也可在本机运行 `npm run dsh:build` 后安装。以下 PowerShell 命令从仓库根目录运行，`desktop` 换为实际使用的 Profile。
 
 ```powershell
-$beaconBundle = (Resolve-Path .\worker-dsh\dist\beacon-dsh-plugin-1.28.4.tgz).Path
+$beaconBundle = (Resolve-Path .\worker-dsh\dist\beacon-dsh-plugin-1.28.5.tgz).Path
 dsh plugin --profile desktop add $beaconBundle
 ```
 
@@ -104,7 +104,7 @@ dsh plugin --profile desktop add $beaconBundle
 
 ```sh
 npm run dsh:build
-node worker-dsh/sign-package.ts https://example.org/downloads/beacon-dsh-plugin-1.28.4.tgz 1.22.0
+node worker-dsh/sign-package.ts https://example.org/downloads/beacon-dsh-plugin-1.28.5.tgz 1.22.0
 ```
 
 替换示例网址和最低兼容版本。将同一份 tgz 放到可直接下载的 HTTPS 地址，再到工作台「执行器」上传生成的 `.tgz.json`。设备每五分钟检查一次，空闲时安装，安装失败会尝试重新安装原包。请保留原始 tgz 和 DSH Profile 中的本地文件依赖。安装完成后按插件提示重启 DSH，在工作台确认设备回报的版本。Windows 默认调用 `dsh.exe`，可通过 `BEACON_DSH_CLI` 提供 CLI 可执行文件的绝对路径。配置 `updatePolicy: manual` 可跳过普通自动升级，低于最低版本的设备仍须更新。
@@ -112,6 +112,12 @@ node worker-dsh/sign-package.ts https://example.org/downloads/beacon-dsh-plugin-
 ### 任务模块与路由
 
 插件的任务实现通过 `worker-dsh/native/registry.ts` 的注册表登记，以 Beacon 的 `(id, version)` 为键。每个模块声明支持的版本、本机配置是否就绪（`ready`）、任务会话入口和执行入口。接入新任务时，在中台发布对应版本的任务定义，在 `worker-dsh/native/index.ts` 登记本机实现。注册表从模块生成能力清单并负责领取路由，执行器复用心跳、租约和结果回写。
+
+### DSH 任务规范盘点
+
+在 Windows 执行机上，将获准交给 DSH 任务模型处理的脱敏 Skill、脚本、任务说明和日志副本放到 `%USERPROFILE%\.dsh\beacon\task-inventory`。自定义 `stateDirectory` 时，使用该目录下的 `task-inventory`。插件只读取目录顶层的常规文本文件，最多读取 12 份，每份最多 8 KiB，报告标记被截断的来源。资料范围通过此本机目录管理。
+
+执行器显示 `dsh_task_inventory@1` 就绪后，从工作台「任务执行看板 → 编排今日任务 → 创建待排班任务」选择「DSH 任务规范盘点」，选择目标设备，建单后发起。在执行单详情查看「结构化结果」，其中按任务列出成功判据、复用动作、项目配置、证据来源和待补事项。结果是待审定草案，原始资料不作为附件上传。
 
 ### 诚猎通岗位上架模块
 

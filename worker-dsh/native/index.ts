@@ -11,6 +11,7 @@ import { assertRunnableCommand, EgoBrowser, resolveEgoCommand } from './ego.ts';
 import { defaultLiepinEntry, liepinEntry } from './liepin.ts';
 import { createScreeningModule, defaultScreeningWorkspace } from './screening.js';
 import { createChatModule, defaultChatWorkspace } from './chat.js';
+import { createTaskInventoryModule } from './task-inventory.ts';
 import { createPostingModule, readPostingConfig } from './posting.ts';
 import { BeaconMcpClient, pluginVersion } from './mcp-client.ts';
 import { ModuleRegistry, parseTaskTypeRef, sessionInstruction } from './registry.ts';
@@ -291,7 +292,8 @@ export function apply(ctx: DshHost, config: Config) {
 
   const modules = new ModuleRegistry().register(createPostingModule({ config: posting }))
     .register(createScreeningModule({ config: screening, command }))
-    .register(createChatModule({ config: chat, command }));
+    .register(createChatModule({ config: chat, command }))
+    .register(createTaskInventoryModule(join(stateDirectory, 'task-inventory')));
   const only = config.taskTypes;
   if (only !== undefined) {
     if (!Array.isArray(only) || !only.length) throw new Error('Beacon 任务类型白名单必须是非空数组');

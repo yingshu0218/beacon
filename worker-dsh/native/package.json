@@ -1,6 +1,6 @@
 {
   "name": "@beacon/dsh-plugin",
-  "version": "1.28.4",
+  "version": "1.28.5",
   "private": true,
   "description": "Beacon task queue and read-only recruitment workflow for DeepSeek Harness",
   "type": "module",
