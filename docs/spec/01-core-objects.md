@@ -64,6 +64,7 @@
 | scheduled_at | text | 最早可执行时间 |
 | planned_at | text | 原计划执行时间，可空。定时执行单可在创建时设定，也可以在首次下发前通过日程设定或更新。未定时的指派单首次发起时设为发起时间。重试和人工重新排队保留原值。已有记录留空。 |
 | orchestration | json | 可空。由 Beacon 在创建执行单时锁定的单任务编排快照，随锁定模板版本使用，格式为 `{schema_version: 1, steps: [{id, label, description, action}]}`。节点有序，ID 唯一，action 为执行器为该模板版本登记的本机动作。 |
+| step_waits | json | 可空。建单时锁定的步骤等待参数，格式为 `[{step_id, min_ms, jitter_ms}]`。按后一步的 ID 配置，首步使用任务计划时间。历史单视为空。 |
 | executor_id | text | 当前持有者，可为空 |
 | claim_id | text | 当前领取事件的 ID，离开 running 时清空 |
 | lease_expires_at | text | 任务锁到期时间，可为空 |
@@ -86,6 +87,19 @@
 | claim_id | text | 离开 running 的事件记录对应的领取事件 ID，每次领取至多一条结束事件。其他事件为空 |
 | request_id | text | 原生插件的领取幂等键。仅领取事件可填，按客户及设备唯一 |
 | note | text | 可为空 |
+
+### daily_plans 每日执行计划
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id / client_id | text | `dpl_` 前缀，按客户授权 |
+| idempotency_key | text | 与客户联合唯一，重放建计划返回原计划 |
+| enabled | boolean | 是否自动生成执行单，默认启用 |
+| local_time / time_zone | text | 每日基准时分 `HH:mm` 和 IANA 时区 |
+| jitter_seconds | integer | 启动时间允许额外延后的秒数，窗口在计划本地日期内 |
+| assignment | json | 待重复执行的已指派建单配置，包含模板、执行器以及适用的项目和步骤等待 |
+
+每日生成的执行单在 `source` 保存计划 ID 和当地日期，使用计划 ID 与日期派生的执行单幂等键。模板版本和账号仍在每张执行单创建时锁定。
 
 ### artifacts 证据
 文件存磁盘目录，本表只存路径。

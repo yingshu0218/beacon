@@ -10,6 +10,7 @@ export interface Device {
   plugin_id?: string;
   max_concurrency?: number | null;
   protocol_version?: number;
+  step_waits?: true;
   account_ids?: string[];
   presence?: { browser: 'ready' | 'offline' | 'unconfigured'; ordinary_running: number; reported_at: string;
     observed_session?: NativeObservation;
@@ -50,7 +51,7 @@ export interface ExecutionGoal { target_count: number; due_at?: string }
 type GoalDefinition = { default_count: number; fixed?: true };
 export interface CatalogType {
   id: string; version: number; name: string; executor_kind: string; instructions: string; site_id: string;
-  executor_configured?: true; completion_unit?: string; goal?: GoalDefinition; draft?: true;
+  executor_configured?: true; completion_unit?: string; goal?: GoalDefinition; draft?: true; workflow?: StepDefinition[];
 }
 export interface TaskCatalog {
   task_types: CatalogType[];
@@ -60,7 +61,14 @@ export interface ProjectFields { name: string; objective: string; allow_parallel
 export interface Project extends ProjectFields { id: string; task_type_id: string }
 export interface AssignedTaskInput { task_type_id: string; task_name: string; target_executor_id: string; idempotency_key: string; goal?: ExecutionGoal;
   project_id?: string; role_name?: string; resume_from?: { task_id: string; claim_id: string };
-  planned_at?: string; orchestration?: Orchestration;
+  planned_at?: string; start_jitter_seconds?: number; orchestration?: Orchestration; step_waits?: StepWait[];
+}
+export interface StepWait { step_id: string; min_ms: number; jitter_ms: number }
+export type DailyPlanInput = Omit<AssignedTaskInput, 'planned_at' | 'start_jitter_seconds' | 'resume_from' | 'goal'>
+  & { goal?: Pick<ExecutionGoal, 'target_count'>; local_time: string; time_zone: string; jitter_seconds: number };
+export interface DailyPlan {
+  id: string; enabled: boolean; local_time: string; time_zone: string; jitter_seconds: number;
+  assignment: Omit<DailyPlanInput, 'idempotency_key' | 'local_time' | 'time_zone' | 'jitter_seconds'>;
 }
 interface LegacyTaskInput {
   task_type_id: string; params: unknown; account_id: string | null; dispatch_mode: DispatchMode; idempotency_key: string;
@@ -81,7 +89,7 @@ export interface TaskArtifact { id: string; kind: 'screenshot' | 'log' | 'file';
 export interface TaskDetail {
   task: Omit<TaskListItem, 'task_type_name'> & { params: unknown; result: unknown; account_id: string | null;
     wait_reason: string | null; error: { code: string; message: string } | null; scheduled_at: string; max_attempts: number;
-    planned_at: string | null; orchestration: Orchestration | null };
+    planned_at: string | null; orchestration: Orchestration | null; step_waits?: StepWait[] };
   definition: { id: string; name?: string; version: number; workflow?: StepDefinition[]; executor_configured?: true;
     completion_unit?: string; goal?: GoalDefinition };
   /** 工作台里这一模板当前的中文显示名；`definition.name` 仍是定义自带的名称。 */
@@ -178,6 +186,19 @@ export async function loadExecutionBoard(clientId: string, day: Date, includeDra
 export async function dispatchSchedule(clientId: string, tasks: ScheduledTask[], send = fetch): Promise<void> {
   await request('execution-board/dispatch', { method: 'POST',
     headers: { 'x-beacon-workspace': clientId, 'content-type': 'application/json' }, body: JSON.stringify({ tasks }) }, send);
+}
+export async function loadDailyPlans(clientId: string, send = fetch): Promise<DailyPlan[]> {
+  return (await readApi('daily-plans', { clientId }, send) as { plans: DailyPlan[] }).plans;
+}
+export async function saveDailyPlan(clientId: string, input: DailyPlanInput, send = fetch): Promise<DailyPlan> {
+  const res = await request('daily-plans', { method: 'POST',
+    headers: { 'x-beacon-workspace': clientId, 'content-type': 'application/json' }, body: JSON.stringify(input) }, send);
+  return (await res.json()).plan;
+}
+export async function setDailyPlanEnabled(clientId: string, id: string, enabled: boolean, send = fetch): Promise<DailyPlan> {
+  const res = await request('daily-plans/' + encodeURIComponent(id), { method: 'PATCH',
+    headers: { 'x-beacon-workspace': clientId, 'content-type': 'application/json' }, body: JSON.stringify({ enabled }) }, send);
+  return (await res.json()).plan;
 }
 export async function loadProjects(clientId: string, template?: string): Promise<Project[]> {
   const query = template ? '?task_type_id=' + encodeURIComponent(template) : '';

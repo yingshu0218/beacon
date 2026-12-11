@@ -8,8 +8,8 @@ import { pipeline } from 'node:stream/promises';
 import { basename, extname, join } from 'node:path';
 import type { Config, Principal } from './config.ts';
 import { ApiError, dispatchModes, forbidden, id, invalid, missing, statuses, timing,
-  type Completion, type CreateTask, type ProjectCreate, type ProjectFields, type Status } from './model.ts';
-import { assignmentFields, executionPlanningFields, projectFields, projectInput, projectRequired, scheduleItem, utcTimestamp } from './contracts.ts';
+  type Completion, type CreateTask, type DailyPlanCreate, type ProjectCreate, type ProjectFields, type Status } from './model.ts';
+import { assignmentFields, dailyPlanInput, executionPlanningFields, projectFields, projectInput, projectRequired, scheduleItem, utcTimestamp } from './contracts.ts';
 import { openStore, type Store } from './storage/store.ts';
 import { TaskService } from './service.ts';
 import { registerMcp } from './mcp.ts';
@@ -49,12 +49,6 @@ export async function buildApp(config: Config, clock: () => Date = () => new Dat
     await scanning;
     await store.db.destroy();
   });
-  app.addHook('onReady', async () => {
-    timer = setInterval(() => {
-      if (!scanning) scanning = service.sweep().catch(() => { console.error('任务锁回收失败'); }).finally(() => { scanning = undefined; });
-    }, timing.scanMs);
-    timer.unref();
-  });
   app.decorateRequest('principal');
   app.setErrorHandler((err: Error & { statusCode?: number; validation?: unknown }, _req, reply) => {
     if (err instanceof ApiError) return reply.code(err.statusCode).send({ error: { code: err.code, message: err.message } });
@@ -69,6 +63,21 @@ export async function buildApp(config: Config, clock: () => Date = () => new Dat
     const artifactDir = join(config.dataDir, 'artifacts');
     await mkdir(artifactDir, { recursive: true });
     const connections = registerMcp(app, service, clock, artifactDir);
+    app.addHook('onReady', async () => {
+      function tick() {
+        if (scanning) return;
+        const plans = async () => {
+          for (const { client, target } of await service.scheduleDaily()) void connections.notifyQueue(client, target);
+        };
+        scanning = Promise.all([
+          service.sweep().catch(() => { console.error('任务锁回收失败'); }),
+          plans().catch(() => { console.error('每日计划调度失败'); }),
+        ]).then(() => { scanning = undefined; });
+      }
+      tick();
+      timer = setInterval(tick, timing.scanMs);
+      timer.unref();
+    });
     registerEntryMcp(app, service, (client, target) => connections.notifyQueue(client, target));
     await app.register(multipart, { limits: { fileSize: Infinity, files: 1 } });
     const base = '/api/v1';
@@ -171,6 +180,19 @@ export async function buildApp(config: Config, clock: () => Date = () => new Dat
       }
       return { tasks: receipts.map(({ target: _target, changed: _changed, ...receipt }) => receipt) };
     });
+    app.get(base + '/daily-plans', async (req, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      return service.dailyPlans(admin(req));
+    });
+    app.post<{ Body: DailyPlanCreate }>(base + '/daily-plans', {
+      schema: { body: dailyPlanInput },
+    }, async (req, reply) => {
+      const { created, plan } = await service.saveDailyPlan(admin(req), req.body);
+      return reply.code(created ? 201 : 200).send({ plan });
+    });
+    app.patch<{ Params: { plan_id: string }; Body: { enabled: boolean } }>(base + '/daily-plans/:plan_id', {
+      schema: { body: object({ enabled: { type: 'boolean' } }) },
+    }, async req => service.enableDailyPlan(admin(req), req.params.plan_id, req.body.enabled));
     app.get<{ Querystring: { task_type_id?: string } }>(base + '/projects', {
       schema: { querystring: object({ task_type_id: string }, []) },
     }, async req => service.projects(admin(req), req.query.task_type_id));

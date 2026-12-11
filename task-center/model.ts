@@ -18,7 +18,7 @@ export const timing = { pollSeconds: 10, heartbeatSeconds: 30, leaseMs: 120_000,
   maxAttempts: 3, retryMs: 300_000, maxRunMs: 21_600_000 } as const;
 
 const next = monotonicFactory();
-export const id = (prefix: 'task' | 'evt' | 'art' | 'exe' | 'prj' | 'dev' | 'jd' | 'jdv' | 'doc' | 'cnt') => prefix + '_' + next();
+export const id = (prefix: 'task' | 'evt' | 'art' | 'exe' | 'prj' | 'dev' | 'jd' | 'jdv' | 'doc' | 'cnt' | 'dpl') => prefix + '_' + next();
 
 export class ApiError extends Error {
   readonly statusCode: number;
@@ -46,6 +46,7 @@ export interface Orchestration {
   schema_version: 1;
   steps: (WorkflowStep & { action: string })[];
 }
+export interface StepWait { step_id: string; min_ms: number; jitter_ms: number }
 export interface StepUpdate { step_id: string; status: StepStatus; summary?: string; workflow?: WorkflowStep[] }
 export interface StepProgress {
   step_id: string; status: StepStatus | 'canceled'; started_at: string; finished_at: string | null;
@@ -67,6 +68,7 @@ export interface SupportedTaskType { id: string; version: number; ready: boolean
 export interface NativeRegistration {
   plugin_version: string; supported_task_types: SupportedTaskType[];
   plugin_id?: 'beacon.dsh'; protocol_version?: 1; max_concurrency?: number | null; account_ids?: string[];
+  step_waits?: true;
 }
 export interface NativeAvailability { available_account_ids: string[]; allow_unbound: boolean }
 export const observedActionIds = ['goto', 'customer.pick', 'title.fill', 'category.pick', 'city.pick', 'salary.pick', 'years.pick',
@@ -87,7 +89,7 @@ export interface TaskRow {
   id: string; client_id: string; task_type_id: string; task_type_version: number; status: Status;
   params: string; priority: number; executor_kind: string; account_id: string | null;
   idempotency_key: string; source: string; attempt: number; max_attempts: number; scheduled_at: string;
-  planned_at: string | null; orchestration: string | null;
+  planned_at: string | null; orchestration: string | null; step_waits?: string | null;
   executor_id: string | null; claim_id: string | null; lease_expires_at: string | null;
   started_at: string | null; finished_at: string | null; result: string | null; error: string | null;
   wait_reason: string | null; flow_run_id: string | null; flow_step: string | null; created_at: string; updated_at: string;
@@ -104,9 +106,19 @@ export interface ArtifactRow {
 }
 export type CreateTask = { client_id: string; task_type_id: string; idempotency_key: string } & (
   | { task_name: string; target_executor_id: string; goal?: ExecutionGoal; project_id?: string; role_name?: string; resume_from?: ResumeSource;
-      planned_at?: string; orchestration?: Orchestration }
+      planned_at?: string; start_jitter_seconds?: number; orchestration?: Orchestration; step_waits?: StepWait[] }
   | { params: unknown; account_id?: string | null; dispatch_mode?: DispatchMode }
 );
+export type DailyAssignment = Omit<Extract<CreateTask, { target_executor_id: string }>,
+  'client_id' | 'idempotency_key' | 'planned_at' | 'start_jitter_seconds' | 'resume_from' | 'goal'> & { goal?: Pick<ExecutionGoal, 'target_count'> };
+export type DailyPlanCreate = DailyAssignment & {
+  idempotency_key: string; local_time: string; time_zone: string; jitter_seconds: number;
+};
+export interface DailyPlanRow {
+  id: string; client_id: string; idempotency_key: string; enabled: boolean;
+  local_time: string; time_zone: string; jitter_seconds: number; assignment: string;
+  created_at: string; updated_at: string;
+}
 export const goalSchema = { type: 'object', additionalProperties: false, required: ['target_count'], properties: {
   target_count: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
   due_at: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{3})?Z$' },
@@ -119,6 +131,7 @@ export interface Claim {
   project_id?: string;
   resume_session_id?: string;
   orchestration?: Orchestration;
+  step_waits?: StepWait[];
 }
 export interface ExecutionError { code: string; message: string; retryable: boolean }
 export type Completion =
@@ -136,8 +149,12 @@ export function canRunOrchestration(type: string, version: number, plan: Orchest
   return Boolean(actions && plan.steps.every(step => actions.includes(step.action)));
 }
 
-export function publicTask({ workflow_runs: _runs, orchestration, ...row }: TaskRow) {
+export function taskStepWaits(value?: string | null): StepWait[] {
+  return value == null ? [] : JSON.parse(value) as StepWait[];
+}
+
+export function publicTask({ workflow_runs: _runs, orchestration, step_waits, ...row }: TaskRow) {
   return { ...row, params: JSON.parse(row.params), source: JSON.parse(row.source),
     result: row.result === null ? null : JSON.parse(row.result), error: row.error === null ? null : JSON.parse(row.error),
-    orchestration: taskOrchestration(orchestration) };
+    orchestration: taskOrchestration(orchestration), ...(step_waits ? { step_waits: taskStepWaits(step_waits) } : {}) };
 }

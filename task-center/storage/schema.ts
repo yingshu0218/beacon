@@ -105,6 +105,11 @@ const tables: [string, (t: Knex.CreateTableBuilder) => void][] = [
     t.text('project_id').notNullable().references('projects.id');
     t.primary(['client_id', 'idempotency_key']);
   }],
+  ['daily_plans', t => {
+    key(t); client(t); t.text('idempotency_key').notNullable(); t.boolean('enabled').notNullable();
+    t.text('local_time').notNullable(); t.text('time_zone').notNullable(); t.integer('jitter_seconds').notNullable();
+    t.text('assignment').notNullable(); t.unique(['client_id', 'idempotency_key']); t.index(['client_id', 'enabled']);
+  }],
   ['tasks', t => {
     key(t); client(t); t.text('task_type_id').notNullable(); t.integer('task_type_version').notNullable();
     t.foreign(['task_type_id', 'task_type_version']).references(['id', 'version']).inTable('task_types');
@@ -113,6 +118,7 @@ const tables: [string, (t: Knex.CreateTableBuilder) => void][] = [
     t.text('idempotency_key').notNullable(); t.unique(['client_id', 'idempotency_key']);
     t.text('source').notNullable(); t.integer('attempt').notNullable(); t.integer('max_attempts').notNullable();
     t.text('scheduled_at').notNullable(); t.text('executor_id').nullable().references('executors.id');
+    t.text('step_waits').nullable();
     for (const name of ['claim_id', 'lease_expires_at', 'started_at', 'finished_at', 'result', 'error', 'wait_reason', 'flow_run_id', 'flow_step']) {
       t.text(name).nullable();
     }
@@ -156,4 +162,5 @@ export async function initializeSchema(db: Knex.Transaction) {
   if (!await db.schema.hasColumn('tasks', 'target_executor_id')) await db.schema.alterTable('tasks', assignment);
   if (!await db.schema.hasColumn('tasks', 'project_id')) await db.schema.alterTable('tasks', executionProject);
   if (!await db.schema.hasColumn('tasks', 'planned_at')) await db.schema.alterTable('tasks', executionPlanning);
+  if (!await db.schema.hasColumn('tasks', 'step_waits')) await db.schema.alterTable('tasks', t => t.text('step_waits').nullable());
 }

@@ -18,6 +18,10 @@
 .task-back { display: inline-flex; align-items: center; gap: 7px; margin-bottom: 15px; color: var(--accent); font-weight: 550; }
 .task-back svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .task-form-fields { display: grid; gap: 17px; }
+.task-form-fields [hidden] { display: none; }
+.task-timing { display: grid; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.task-timing legend { margin-bottom: 8px; }
+.task-form-fields details .task-timing { margin-top: 12px; }
 .task-form-fields .field label { color: var(--text-2); }
 .task-form-fields textarea { min-height: 100px; padding-block: 9px; resize: vertical; }
 .board-section + .board-section { margin-top: 34px; }

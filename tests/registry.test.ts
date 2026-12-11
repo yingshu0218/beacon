@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { ModuleRegistry, parseTaskTypeRef, sessionInstruction } from '../worker-dsh/native/registry.ts';
 import type { BeaconModule } from '../worker-dsh/native/registry.ts';
 import type { Claim } from '../task-center/model.ts';
+import { BeaconRunner, type NativeCenter, type Browser } from '../worker-dsh/native/runner.ts';
 
 const ready = { defaultProfile: 'Default', accounts: ['acc_a'], entryUrl: 'https://h.liepin.com/job/showlistpage' };
 
@@ -30,6 +31,34 @@ function stub(id: string, versions: number[]): BeaconModule {
   return { id, versions, session: { toolName: 'noop', toolDescription: '', instruction: () => '' },
     ready: () => true, run: async () => ({ outcome: 'succeeded', result: {} }) };
 }
+
+test('执行器等待配置的两个步骤间隔后才开始下一步', async () => {
+  const task = { ...claim('timed', 1), step_waits: [{ step_id: 'next', min_ms: 40, jitter_ms: 0 }] };
+  let completedAt = 0;
+  let nextAt = 0;
+  const center: NativeCenter = {
+    queueReady: async () => true, claim: async () => task,
+    heartbeat: async () => ({ lease_expires_at: task.lease_expires_at, cancel_requested: false }),
+    async step(_task, update) {
+      if (update.step_id === 'previous' && update.status === 'completed') completedAt = performance.now();
+      if (update.step_id === 'next' && update.status === 'running') nextAt = performance.now();
+    },
+    progress: async () => {}, artifact: async () => '', complete: async () => {},
+  };
+  const browser: Browser = { profiles: async () => ['test'], open: async () => { throw new Error('无需打开浏览器'); } };
+  const modules = new ModuleRegistry().register({ ...stub('timed', [1]),
+    async run({ center, signal }) {
+      await center.step(task, { step_id: 'previous', status: 'running' }, signal);
+      await center.step(task, { step_id: 'previous', status: 'completed' }, signal);
+      await center.step(task, { step_id: 'next', status: 'running' }, signal);
+      return { outcome: 'succeeded', result: {} };
+    },
+  });
+  const runner = new BeaconRunner(center, browser, (_task, _module, execute, signal) => execute(signal), modules);
+  assert.equal((await runner.take('manual')).status, 'started');
+  await runner.idle();
+  assert.ok(nextAt - completedAt >= 38, `actual wait: ${nextAt - completedAt} ms`);
+});
 
 test('注册表按 (id, version) 精确路由，未声明的版本落空', () => {
   const registry = new ModuleRegistry().register(liepinModule);

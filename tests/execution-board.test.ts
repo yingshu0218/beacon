@@ -20,10 +20,10 @@ async function setup(t: TestContext) {
   const app = await openCenter({ env: { ...f.env, BEACON_CLIENTS: JSON.stringify([a, b]) }, now: f.now });
   const url = await app.listen({ host: '127.0.0.1', port: 0 });
   t.after(() => app.close());
-  function request(method: 'GET' | 'POST', route: string, payload?: object, token = a.admin_token) {
+  function request(method: 'GET' | 'POST' | 'PATCH', route: string, payload?: object, token = a.admin_token) {
     return app.inject({ method, url: '/api/v1/' + route, payload, headers: bearer(token) });
   }
-  async function connect(token: string, actions?: string[]) {
+  async function connect(token: string, actions?: string[], supportsWaits = false) {
     const client = new Client({ name: 'beacon-dsh-native', version: 'test' });
     await client.connect(new StreamableHTTPClientTransport(new URL('/api/v1/mcp', url), { requestInit: { headers: bearer(token) } }));
     t.after(() => client.close());
@@ -33,7 +33,8 @@ async function setup(t: TestContext) {
       return result.structuredContent as Record<string, any>;
     }
     const { executor_id } = await call('beacon_register', { plugin_id: 'beacon.dsh', protocol_version: 1, plugin_version: '1.0.0',
-      max_concurrency: 1, account_ids: [], supported_task_types: [{ id: type, version: 3, ready: true, ...(actions ? { workflow_actions: actions } : {}) }] });
+      max_concurrency: 1, account_ids: [], ...(supportsWaits ? { step_waits: true } : {}),
+      supported_task_types: [{ id: type, version: 3, ready: true, ...(actions ? { workflow_actions: actions } : {}) }] });
     const claim = (mode = 'automatic', request_id = randomUUID()) => call('beacon_claim', { mode, request_id, available_account_ids: [], allow_unbound: true });
     const available = async () => {
       const value = (await client.readResource({ uri: 'beacon://queue' })).contents[0]!;
@@ -42,8 +43,67 @@ async function setup(t: TestContext) {
     };
     return { executor_id, call, claim, available };
   }
-  return { ...f, a, b, connect, request };
+  return { ...f, a, b, app, connect, request };
 }
+
+test('每日计划按当地日期只生成一张已下发执行单，跨日重新安排，暂停可重复提交', async t => {
+  const f = await setup(t);
+  const actions = ['check_login', 'verify_access'];
+  const worker = await f.connect(f.a.workers[0]!.token, actions, true);
+  const step_waits = [{ step_id: 'evidence', min_ms: 5000, jitter_ms: 2000 }];
+  const plan = { task_type_id: type, task_name: '每日核对', target_executor_id: worker.executor_id,
+    local_time: '08:02', time_zone: 'Asia/Shanghai', jitter_seconds: 30,
+    idempotency_key: 'daily-check', orchestration, step_waits };
+  assert.equal((await f.request('POST', 'daily-plans', { ...plan, local_time: '23:59', jitter_seconds: 60 })).statusCode, 422);
+  const made = await f.request('POST', 'daily-plans', plan);
+  assert.equal(made.statusCode, 201, made.body);
+  const { id } = made.json().plan;
+  assert.equal((await f.request('POST', 'daily-plans', plan)).json().plan.id, id);
+  assert.deepEqual((await f.request('GET', 'daily-plans', undefined, f.b.admin_token)).json(), { plans: [] });
+  assert.equal((await f.request('PATCH', 'daily-plans/' + id, { enabled: false }, f.b.admin_token)).statusCode, 404);
+  assert.equal((await f.app.service.scheduleDaily()).length, 0);
+  f.advance(120000);
+  await Promise.all([f.app.service.scheduleDaily(), f.app.service.scheduleDaily()]);
+  const first = (await f.request('GET', boardPath)).json().planned;
+  assert.equal(first.length, 1);
+  assert.equal(first[0].dispatch_mode, 'immediate');
+  assert.ok(first[0].planned_at >= '2026-01-01T00:02:00.000Z' && first[0].planned_at <= '2026-01-01T00:02:30.000Z');
+  f.advance(30000);
+  const old = await f.connect(f.a.workers[0]!.token, actions);
+  assert.equal((await old.claim()).task, null);
+  const updated = await f.connect(f.a.workers[0]!.token, actions, true);
+  const { task } = await updated.claim();
+  assert.deepEqual(task.step_waits, step_waits);
+  assert.equal(task.id, first[0].id);
+  f.advance(86400000);
+  await f.app.service.scheduleDaily();
+  const second = (await f.request('GET', 'execution-board?from=2026-01-02T00:00:00Z&until=2026-01-03T00:00:00Z')).json().planned;
+  assert.equal(second.length, 1);
+  assert.notEqual(second[0].id, first[0].id);
+  assert.equal((await f.request('PATCH', 'daily-plans/' + id, { enabled: false })).json().plan.enabled, false);
+  f.advance(86400000);
+  assert.deepEqual(await f.app.service.scheduleDaily(), []);
+});
+
+test('单张执行单保存选定的启动时间，幂等重放和领取保留步骤等待', async t => {
+  const f = await setup(t);
+  const who = await f.connect(f.a.workers[0]!.token, ['check_login', 'verify_access'], true);
+  const input = { client_id: f.a.id, task_type_id: type, task_name: '单次等待',
+    target_executor_id: who.executor_id, idempotency_key: 'one-wait', orchestration,
+    planned_at, start_jitter_seconds: 30, step_waits: [{ step_id: 'evidence', min_ms: 5000, jitter_ms: 2000 }] };
+  assert.equal((await f.request('POST', 'tasks', { ...input, planned_at: undefined })).statusCode, 422);
+  assert.equal((await f.request('POST', 'tasks', { ...input, step_waits: [{ step_id: 'check', min_ms: 1, jitter_ms: 0 }] })).statusCode, 422);
+  const made = await f.request('POST', 'tasks', input);
+  assert.equal(made.statusCode, 201, made.body);
+  const route = 'tasks/' + made.json().task_id;
+  const detail = (await f.request('GET', route)).json().task;
+  assert.ok(detail.planned_at >= planned_at && detail.planned_at <= '2026-01-01T00:02:30.000Z');
+  assert.equal((await f.request('POST', 'tasks', input)).statusCode, 200);
+  assert.equal((await f.request('GET', route)).json().task.planned_at, detail.planned_at);
+  assert.equal((await f.request('POST', route + '/dispatch', {})).statusCode, 200);
+  f.advance(150000);
+  assert.deepEqual((await who.claim()).task.step_waits, input.step_waits);
+});
 
 test('已编排执行单到点由兼容会话领取，快照、实时节点与原计划在重试中保留', async t => {
   const f = await setup(t);

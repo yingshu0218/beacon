@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { Claim, ClaimMode, Completion, NativeAvailability, StepUpdate } from '../../task-center/model.ts';
+import type { Claim, ClaimMode, Completion, NativeAvailability, StepUpdate, StepWait } from '../../task-center/model.ts';
 import { executorFailure, authFailure, lostLease } from './errors.ts';
 import { log } from './log.ts';
 import type { BeaconModule, ModuleRegistry } from './registry.ts';
@@ -169,15 +169,36 @@ export class BeaconRunner {
    * The client a module talks through. It forwards verbatim and records the two
    * facts the local panel shows: the current step and the confirmed count.
    */
-  private observe(record: RunRecord): NativeCenter {
+  private observe(record: RunRecord, waits: readonly StepWait[]): NativeCenter {
     const center = this.center;
+    const waitsByStep = new Map(waits.map(wait => [wait.step_id, wait]));
+    const startAfter = new Map<string, number>();
+    const completed = new Set<string>();
+    let completedAt: number | undefined;
     return {
       queueReady: signal => center.queueReady(signal),
       claim: (mode, key, signal, availability) => center.claim(mode, key, signal, availability),
       heartbeat: (task, signal) => center.heartbeat(task, signal),
       async step(task, update, signal) {
-        record.step = update.step_id;
+        const stepId = update.step_id;
+        const wait = waitsByStep.get(stepId);
+        if (update.status === 'running' && wait) {
+          const due = startAfter.get(stepId) ?? (completedAt ?? performance.now()) + wait.min_ms + randomInt(wait.jitter_ms + 1);
+          startAfter.set(stepId, due);
+          let remaining = due - performance.now();
+          while (remaining > 0) {
+            await delay(Math.ceil(remaining), undefined, { signal });
+            remaining = due - performance.now();
+          }
+          signal.throwIfAborted();
+        }
+        const at = performance.now();
         await center.step(task, update, signal);
+        record.step = stepId;
+        if (waits.length && update.status === 'completed' && !completed.has(stepId)) {
+          completed.add(stepId);
+          completedAt = at;
+        }
       },
       async progress(task, count, signal) {
         record.completed_count = count;
@@ -264,8 +285,9 @@ export class BeaconRunner {
           outcome = { outcome: 'waiting_human', wait_reason: 'BROWSER_UNAVAILABLE' };
         } else {
           const entryUrl = local?.entry ?? this.options.liepinEntryUrl;
+          const observed = this.observe(record, task.step_waits ?? []);
           outcome = await this.driver(task, module, (toolSignal, args) => module.run({
-            task, browser: this.browser, center: this.observe(record), signal: AbortSignal.any([signal, toolSignal]), args,
+            task, browser: this.browser, center: observed, signal: AbortSignal.any([signal, toolSignal]), args,
             profiles, profile: bound, local, defaultProfile: this.options.defaultProfile, entryUrl,
           }), signal);
         }

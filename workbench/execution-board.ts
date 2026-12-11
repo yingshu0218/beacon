@@ -1,4 +1,4 @@
-import type { BoardItem, Device, ExecutionBoard, ScheduledTask, TaskStatus } from './api.ts';
+import type { BoardItem, DailyPlan, Device, ExecutionBoard, ScheduledTask, TaskStatus } from './api.ts';
 
 const esc = (value: string) => value.replace(/[&<>"']/g, char =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
@@ -72,7 +72,22 @@ export function renderExecutionBoard(board: ExecutionBoard, dispatching: Readonl
     ${groups || empty('今天还没有计划执行的任务。')}</section></section>`;
 }
 
-export function renderSchedule(board: ExecutionBoard, devices: Device[], day: Date) {
+export function renderDailyPlans(plans: DailyPlan[], devices: Device[]) {
+  const rows = plans.map(plan => {
+    const name = devices.find(device => device.id === plan.assignment.target_executor_id)?.name ?? '执行器暂不可用';
+    const window = plan.jitter_seconds ? ` · 最多延后 ${plan.jitter_seconds} 秒` : '';
+    return `<div class="schedule-draft"><div><strong>${esc(plan.assignment.task_name)}</strong>
+      <p class="sub">${esc(name)} · 每天 ${esc(plan.local_time)} · ${esc(plan.time_zone)}${window} · ${plan.enabled ? '已启用' : '已暂停'}</p></div>
+      <button type="button" class="btn sm" data-daily-plan="${esc(plan.id)}" data-enable="${!plan.enabled}">${plan.enabled ? '暂停' : '启用'}</button>
+    </div>`;
+  }).join('');
+  return `<section class="board-section"><div class="section-title"><h2>每日计划</h2>
+    <a class="btn sm" href="#tasks/new/daily">创建每日计划</a></div>
+    <p class="sub">暂停后停止生成新单。已下发的执行单在执行看板中查看。</p>
+    <div class="panel">${rows || empty('还没有每日计划。')}</div><p role="alert" class="notice" id="daily-plans-error"></p></section>`;
+}
+
+export function renderSchedule(board: ExecutionBoard, devices: Device[], day: Date, plans: DailyPlan[] = []) {
   const published = byDevice(board.planned.filter(task => task.dispatch_mode === 'immediate'));
   const awaiting = byDevice(board.drafts ?? []);
   const rows = devices.map(device => {
@@ -96,7 +111,8 @@ export function renderSchedule(board: ExecutionBoard, devices: Device[], day: Da
     <div class="schedule-grid">${rows || empty('当前没有已登记的 AI 员工。')}</div>
     <p role="alert" class="notice" id="execution-schedule-error"></p>
     <div class="schedule-footer"><span id="schedule-selection" class="sub">已安排 0 单</span>
-      <button type="submit" class="btn primary" disabled>下发今日计划</button></div></form></section>`;
+      <button type="submit" class="btn primary" disabled>下发今日计划</button></div></form>
+    <div id="daily-plans">${renderDailyPlans(plans, devices)}</div></section>`;
 }
 
 export function scheduleTime(day: Date, time: string) {

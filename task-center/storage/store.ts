@@ -8,7 +8,7 @@ import type { Config, WorkerIdentity } from '../config.ts';
 import { readDefinitions, Validators } from '../definitions.ts';
 import { canRunOrchestration, conflict, forbidden, id, missing, nativeTaskType, taskOrchestration, type Account, type ArtifactKind, type ArtifactRow, type ClaimMode,
   type Definition, type EventRow, type Executor, type NativeAvailability, type NativeRegistration, type ProjectRow, type Site,
-  type Status, type TaskRow } from '../model.ts';
+  type Status, type TaskRow, type DailyPlanRow } from '../model.ts';
 import { initializeSchema } from './schema.ts';
 
 type Driver = { pragma: (setting: string) => unknown };
@@ -225,7 +225,11 @@ export class Repository {
 
   constructor(db: Knex) { this.db = db; }
 
-  clientIds(): Promise<string[]> { return this.db('clients').pluck('id'); }
+  clientIds(activeOnly = false): Promise<string[]> {
+    const query = this.db('clients');
+    if (activeOnly) query.where({ status: 'active' });
+    return query.pluck('id');
+  }
   async activeClient(clientId: string) {
     const client = await this.db('clients').where({ id: clientId, status: 'active' }).first<{ id: string; name: string }>('id', 'name');
     if (!client) throw forbidden();
@@ -395,6 +399,23 @@ export class Repository {
     return query;
   }
   insertTask(row: TaskRow) { return this.db<TaskRow>('tasks').insert(row); }
+  dailyPlans(client_id: string, enabled?: boolean) {
+    const query = this.db<DailyPlanRow>('daily_plans').where({ client_id });
+    if (enabled !== undefined) query.where({ enabled });
+    return query.orderBy('id');
+  }
+  dailyPlanByKey(client_id: string, idempotency_key: string) {
+    return this.db<DailyPlanRow>('daily_plans').where({ client_id, idempotency_key }).first();
+  }
+  async dailyPlan(client_id: string, id: string) {
+    const row = await this.db<DailyPlanRow>('daily_plans').where({ client_id, id }).first();
+    if (!row) throw missing('每日计划');
+    return row;
+  }
+  insertDailyPlan(row: DailyPlanRow) { return this.db<DailyPlanRow>('daily_plans').insert(row); }
+  updateDailyPlan(client_id: string, id: string, enabled: boolean, updated_at: string) {
+    return this.db<DailyPlanRow>('daily_plans').where({ client_id, id }).update({ enabled, updated_at });
+  }
   async updateTask(task: TaskRow, patch: Partial<TaskRow>) {
     const count = await this.db<TaskRow>('tasks').where({ client_id: task.client_id, id: task.id, status: task.status, claim_id: task.claim_id }).update(patch);
     if (count !== 1) throw conflict('任务状态已变化');
@@ -466,6 +487,7 @@ export class Repository {
     for (let offset = 0; ; offset += 64) {
       const rows = await query.clone().limit(64).offset(offset);
       for (const row of rows) {
+        if (row.step_waits && registration?.step_waits !== true) continue;
         const plan = taskOrchestration(row.orchestration);
         if (plan && !canRunOrchestration(row.task_type_id, row.task_type_version, plan, registration)) continue;
         if (row.project_id && active.some(task => task.project_id === row.project_id)

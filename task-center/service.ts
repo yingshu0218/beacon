@@ -1,13 +1,14 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomInt } from 'node:crypto';
 import { parseJd, type JdInput, type JdQuery } from './jd.ts';
+import { dailyOccurrence, dailyTimeZone, publicDailyPlan } from './daily-plan.ts';
 import { compareVersions } from '../worker-dsh/native/plugin-release.ts';
 import type { Config, WorkerIdentity } from './config.ts';
 import { type ExecutionBoardRow, type Repository, Store } from './storage/store.ts';
 import { allowedTransition, assertHeld, expiration } from './state.ts';
 import { type Actor, type ArtifactKind, type Claim, type ClaimMode, type Completion, type CreateTask, type Definition,
   type EventRow, type ExecutionError, type Executor, type NativeAvailability, type NativeRegistration, type ProjectCreate, type ProjectFields,
-  type ProjectRow, type Status, type StepUpdate, type TaskRow, type ExecutionGoal, type ResumeSource,
-  canRunOrchestration, conflict, forbidden, id, invalid, missing, nativeTaskType, publicTask, taskOrchestration, timing } from './model.ts';
+  type ProjectRow, type Status, type StepUpdate, type TaskRow, type ExecutionGoal, type ResumeSource, type DailyPlanCreate, type DailyPlanRow,
+  ApiError, canRunOrchestration, conflict, forbidden, id, invalid, missing, nativeTaskType, publicTask, taskOrchestration, taskStepWaits, timing } from './model.ts';
 import { applyStep, closeRun, currentRun, runsOf } from './workflow.ts';
 
 async function allowsNewClaim(repo: Repository, clientId: string, registration?: NativeRegistration) {
@@ -134,62 +135,147 @@ export class TaskService {
       await repo.activeClient(client);
       const old = await repo.byKey(client, input.idempotency_key);
       if (old) return { created: false, task_id: old.id, status: old.status };
-      const type = await repo.definition(input.task_type_id);
-      if (type.draft) throw invalid('占位任务尚未启用');
-      const assigned = 'target_executor_id' in input ? input : undefined;
-      const legacy = 'params' in input ? input : undefined;
-      if (Boolean(type.executor_configured) !== Boolean(assigned)) throw invalid(assigned ? '该任务类型尚不支持指定 Agent 建单' : '此版本必须指定任务名称和执行 Agent');
-      const taskName = assigned?.task_name.trim();
-      const project = assigned?.project_id ? await repo.project(client, assigned.project_id) : undefined;
-      const role = assigned?.role_name?.trim();
-      const plan = assigned?.orchestration;
-      if (project && (project.task_type_id !== type.id || !role)) throw invalid('项目模板或执行角色不正确');
-      if (!project && (assigned?.role_name || assigned?.resume_from)) throw invalid('请先指定项目');
-      let sessionId: string | null = null;
-      if (assigned) {
-        if (!taskName) throw invalid('请填写任务名称');
-        const target = (await this.boundExecutors(repo, client)).find(row => row.id === assigned.target_executor_id);
-        if (!target) throw missing('执行 Agent');
-        if (!this.supports(target, type)) {
-          throw invalid('执行 Agent 尚未配置好该任务版本');
-        }
-        if (plan && (!canRunOrchestration(type.id, type.version, plan, target)
-          || new Set(plan.steps.map(step => step.id)).size !== plan.steps.length
-          || plan.steps.some(step => !step.label.trim() || !step.description.trim()))) {
-          throw invalid('编排步骤重复、内容为空或指定执行器不支持所选动作');
-        }
-        if (project) {
-          if (!project.account_id) throw invalid('项目尚未关联站点账号');
-          const account = await repo.account(client, project.account_id);
-          if (!account || account.site_id !== type.site_id || account.executor_id !== target.id || account.status !== 'active'
-            || target.protocol_version !== 1 || !target.account_ids?.includes(account.id)) {
-            throw invalid('执行器尚未就绪或无法使用项目账号');
-          }
-          if (assigned.resume_from) sessionId = await this.resumeSession(repo, project, target.id, assigned.resume_from);
-        }
-      }
-      if (legacy?.account_id) {
-        const account = await repo.account(client, legacy.account_id);
-        if (!account) throw missing('账号');
-        if (account.site_id !== type.site_id) throw invalid('账号与任务站点不匹配');
-      }
-      const params = legacy ? this.createParams(client, type, legacy) : this.goalParams(type, assigned?.goal);
-      if (!this.store.validators.get(type).input(params)) throw invalid('params 不符合任务输入结构');
-      const now = this.clock().toISOString();
-      const planned_at = assigned?.planned_at ? canonicalUtc(assigned.planned_at, '计划时间不合法') : null;
-      if (planned_at && planned_at <= now) throw invalid('计划时间须晚于当前时间');
-      const task: TaskRow = { id: id('task'), client_id: client, task_type_id: type.id, task_type_version: type.version, status: 'pending',
-        task_name: taskName ?? null, target_executor_id: assigned?.target_executor_id ?? null,
-        project_id: project?.id ?? null, role_name: role ?? null, resume_session_id: sessionId,
-        params: JSON.stringify(params), priority: 0, executor_kind: type.executor_kind, account_id: project?.account_id ?? legacy?.account_id ?? null,
-        dispatch_mode: legacy?.dispatch_mode ?? 'enqueue', workflow_runs: '[]',
-        idempotency_key: input.idempotency_key, source: JSON.stringify({ entry }), attempt: 0, max_attempts: timing.maxAttempts,
-        planned_at, orchestration: plan ? JSON.stringify(plan) : null, scheduled_at: planned_at ?? now,
-        executor_id: null, claim_id: null, lease_expires_at: null, started_at: null, finished_at: null,
-        result: null, error: null, wait_reason: null, flow_run_id: null, flow_step: null, created_at: now, updated_at: now };
+      const task = await this.buildTask(repo, client, input, this.clock().toISOString(), { entry });
       await repo.insertTask(task);
       return { created: true, task_id: task.id, status: task.status };
     });
+  }
+
+  private async buildTask(repo: Repository, client: string, input: CreateTask, now: string,
+    source: { entry: string; daily_plan_id?: string; local_date?: string }): Promise<TaskRow> {
+    const type = await repo.definition(input.task_type_id);
+    if (type.draft) throw invalid('占位任务尚未启用');
+    const assigned = 'target_executor_id' in input ? input : undefined;
+    const legacy = 'params' in input ? input : undefined;
+    if (Boolean(type.executor_configured) !== Boolean(assigned)) throw invalid(assigned ? '该任务类型尚不支持指定 Agent 建单' : '此版本必须指定任务名称和执行 Agent');
+    const taskName = assigned?.task_name.trim();
+    const project = assigned?.project_id ? await repo.project(client, assigned.project_id) : undefined;
+    const role = assigned?.role_name?.trim();
+    const plan = assigned?.orchestration;
+    const waits = assigned?.step_waits;
+    if (project && (project.task_type_id !== type.id || !role)) throw invalid('项目模板或执行角色不正确');
+    if (!project && (assigned?.role_name || assigned?.resume_from)) throw invalid('请先指定项目');
+    let sessionId: string | null = null;
+    if (assigned) {
+      if (!taskName) throw invalid('请填写任务名称');
+      const target = (await this.boundExecutors(repo, client)).find(row => row.id === assigned.target_executor_id);
+      if (!target) throw missing('执行 Agent');
+      if (!this.supports(target, type)) {
+        throw invalid('执行 Agent 尚未配置好该任务版本');
+      }
+      if (plan && (!canRunOrchestration(type.id, type.version, plan, target)
+        || new Set(plan.steps.map(step => step.id)).size !== plan.steps.length
+        || plan.steps.some(step => !step.label.trim() || !step.description.trim()))) {
+        throw invalid('编排步骤重复、内容为空或指定执行器不支持所选动作');
+      }
+      if (waits?.length) {
+        const targets = new Set((plan?.steps ?? type.workflow ?? []).slice(1).map(step => step.id));
+        if (target.step_waits !== true || target.protocol_version !== 1) throw invalid('指定执行器不支持步骤等待');
+        if (new Set(waits.map(wait => wait.step_id)).size !== waits.length
+          || waits.some(wait => !targets.has(wait.step_id) || wait.min_ms + wait.jitter_ms > timing.maxRunMs)) {
+          throw invalid('步骤等待必须适用于不同的非首步，且最长不超过 6 小时');
+        }
+      }
+      if (project) {
+        if (!project.account_id) throw invalid('项目尚未关联站点账号');
+        const account = await repo.account(client, project.account_id);
+        if (!account || account.site_id !== type.site_id || account.executor_id !== target.id || account.status !== 'active'
+          || target.protocol_version !== 1 || !target.account_ids?.includes(account.id)) {
+          throw invalid('执行器尚未就绪或无法使用项目账号');
+        }
+        if (assigned.resume_from) sessionId = await this.resumeSession(repo, project, target.id, assigned.resume_from);
+      }
+    }
+    if (legacy?.account_id) {
+      const account = await repo.account(client, legacy.account_id);
+      if (!account) throw missing('账号');
+      if (account.site_id !== type.site_id) throw invalid('账号与任务站点不匹配');
+    }
+    const params = legacy ? this.createParams(client, type, legacy) : this.goalParams(type, assigned?.goal);
+    if (!this.store.validators.get(type).input(params)) throw invalid('params 不符合任务输入结构');
+    const base = assigned?.planned_at ? canonicalUtc(assigned.planned_at, '计划时间不合法') : null;
+    const jitter = assigned?.start_jitter_seconds;
+    if (jitter !== undefined && !base) throw invalid('设置启动浮动时须指定计划时间');
+    if (base && base <= now && !source.daily_plan_id) throw invalid('计划时间须晚于当前时间');
+    const planned_at = base && jitter ? new Date(Date.parse(base) + randomInt(jitter + 1) * 1000).toISOString() : base;
+    return { id: id('task'), client_id: client, task_type_id: type.id, task_type_version: type.version, status: 'pending',
+      task_name: taskName ?? null, target_executor_id: assigned?.target_executor_id ?? null,
+      project_id: project?.id ?? null, role_name: role ?? null, resume_session_id: sessionId,
+      params: JSON.stringify(params), priority: 0, executor_kind: type.executor_kind, account_id: project?.account_id ?? legacy?.account_id ?? null,
+      dispatch_mode: source.daily_plan_id ? 'immediate' : legacy?.dispatch_mode ?? 'enqueue', workflow_runs: '[]',
+      idempotency_key: input.idempotency_key, source: JSON.stringify(source), attempt: 0, max_attempts: timing.maxAttempts,
+      planned_at, orchestration: plan ? JSON.stringify(plan) : null, scheduled_at: planned_at ?? now,
+      step_waits: waits?.length ? JSON.stringify(waits) : null,
+      executor_id: null, claim_id: null, lease_expires_at: null, started_at: null, finished_at: null,
+      result: null, error: null, wait_reason: null, flow_run_id: null, flow_step: null, created_at: now, updated_at: now };
+  }
+
+  dailyPlans(client: string) {
+    return this.store.read(async repo => {
+      await repo.activeClient(client);
+      return { plans: (await repo.dailyPlans(client)).map(publicDailyPlan) };
+    });
+  }
+
+  saveDailyPlan(client: string, input: DailyPlanCreate) {
+    const { idempotency_key, local_time, time_zone, jitter_seconds, ...assignment } = input;
+    return this.store.write(async repo => {
+      await repo.activeClient(client);
+      const existing = await repo.dailyPlanByKey(client, idempotency_key);
+      if (existing) return { created: false, plan: publicDailyPlan(existing) };
+      const zone = dailyTimeZone(time_zone, local_time, jitter_seconds);
+      const at = this.clock().toISOString();
+      await this.buildTask(repo, client, { ...assignment, client_id: client, idempotency_key }, at, { entry: 'daily_plan' });
+      const row: DailyPlanRow = { id: id('dpl'), client_id: client, idempotency_key, enabled: true,
+        local_time, time_zone: zone, jitter_seconds, assignment: JSON.stringify(assignment), created_at: at, updated_at: at };
+      await repo.insertDailyPlan(row);
+      return { created: true, plan: publicDailyPlan(row) };
+    });
+  }
+
+  enableDailyPlan(client: string, planId: string, enabled: boolean) {
+    return this.store.write(async repo => {
+      await repo.activeClient(client);
+      const plan = await repo.dailyPlan(client, planId);
+      if (Boolean(plan.enabled) === enabled) return { plan: publicDailyPlan(plan) };
+      const updated_at = this.clock().toISOString();
+      await repo.updateDailyPlan(client, planId, enabled, updated_at);
+      return { plan: publicDailyPlan({ ...plan, enabled, updated_at }) };
+    });
+  }
+
+  async scheduleDaily() {
+    const ready: { client: string; target: string }[] = [];
+    for (const client of await this.store.read(repo => repo.clientIds(true))) {
+      const plans = await this.store.read(repo => repo.dailyPlans(client, true));
+      for (const { id: planId } of plans) {
+        const queued = await this.store.write(async repo => {
+          await repo.activeClient(client);
+          const plan = await repo.dailyPlan(client, planId);
+          if (!plan.enabled) return;
+          const now = this.clock();
+          const occurrence = dailyOccurrence(plan, now);
+          if (!occurrence) return;
+          const idempotency_key = createHash('sha256').update(`daily-plan:${plan.id}:${occurrence.localDate}`).digest('hex');
+          if (await repo.byKey(client, idempotency_key)) return;
+          const { assignment } = publicDailyPlan(plan);
+          const input = { ...assignment, client_id: client, idempotency_key, planned_at: occurrence.plannedAt() };
+          let task: TaskRow;
+          try {
+            task = await this.buildTask(repo, client, input, now.toISOString(),
+              { entry: 'daily_plan', daily_plan_id: plan.id, local_date: occurrence.localDate });
+          } catch (error) {
+            // A disabled account or a capability change can temporarily block this plan.
+            if (error instanceof ApiError && error.statusCode < 500) return;
+            throw error;
+          }
+          await repo.insertTask(task);
+          return { client, target: assignment.target_executor_id };
+        });
+        if (queued) ready.push(queued);
+      }
+    }
+    return ready;
   }
   private async resumeSession(repo: Repository, project: ProjectRow, target: string, from: ResumeSource) {
     const source = await repo.task(project.client_id, from.task_id);
@@ -555,6 +641,7 @@ export class TaskService {
       lease_expires_at: task.lease_expires_at!, ...(task.task_name ? { task_name: task.task_name } : {}),
       ...(task.project_id ? { project_id: task.project_id } : {}),
       ...(orchestration ? { orchestration } : {}),
+      ...(task.step_waits ? { step_waits: taskStepWaits(task.step_waits) } : {}),
       ...(task.attempt === 1 && task.resume_session_id ? { resume_session_id: task.resume_session_id } : {}) };
   }
   private runForClaim(task: TaskRow, type: Definition, executor: Executor, claimId: string, attempt: number, at: string) {
@@ -578,6 +665,7 @@ export class TaskService {
           const prior = await repo.task(who.clientId, replay.task_id);
           assertHeld(prior, executorId, replay.id, now);
           const plan = taskOrchestration(prior.orchestration);
+          if (prior.step_waits && native.registration?.step_waits !== true) throw conflict('当前会话不支持该领取的步骤等待');
           if (plan && !canRunOrchestration(prior.task_type_id, prior.task_type_version, plan, native.registration)) {
             throw conflict('当前会话不支持该领取的编排');
           }

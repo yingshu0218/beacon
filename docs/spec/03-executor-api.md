@@ -144,6 +144,13 @@ multipart 表单包含 `executor_id`、`claim_id`、`kind`、`file`。响应为 
 - 新版管理端建单可传 `planned_at`（UTC ISO 8601，创建时须为将来的时间）及现有可选 `orchestration`。设备日程编辑只调整执行时间。已有步骤快照仍按原记录展示。快照最多 30 个动作，每一步仍包含 `id` 和 `action`（1 至 80 个字母、数字、下划线或连字符）、`label`（1 至 120 字符）及 `description`（1 至 400 字符）。
 - 执行种类、目标和输入输出标准继续由 Beacon 的模板确定。DSH 若能接收编排，在 `beacon_register.supported_task_types` 对应版本上附带 `workflow_actions`（至多 50 个唯一的动作 ID），并声明并发协议 1。中台校验指定的执行器支持全部动作，领取时再核对实际会话的能力。未声明能力的现有 DSH 仍可执行未附带编排的定时单。
 - 编排执行单的 `beacon_claim.task` 增加 `orchestration`，包含 `schema_version: 1` 和原样锁定的步骤。插件按顺序把 `action` 映射到同一模块的本机处理器，使用步骤 ID 作为 `step_id` 回写。中台已预设工作流，此类 `beacon_step` 省略 `workflow`。继续按现有规则回传进度、证据和结果。脚本、账号登录态、Profile 与本机工具实现留在 DSH，编排描述按文本处理。
+- 管理端建单可传可选的 `step_waits`，数组最多 99 项。每项含唯一的非首步 `step_id`、非负整数 `min_ms` 与 `jitter_ms`，单次等待上限为 6 小时。步骤 ID 必须属于锁定编排或模板固定工作流。执行器通过并发协议 1 的 `beacon_register.step_waits: true` 声明支持，建单和领取均检查。领取返回已锁定的 `step_waits`，执行单详情也可读取。
+- 单次建单可随 `planned_at` 传 `start_jitter_seconds`（0 到 86399 的整数）。在基础时间到基础时间加该上限之间取一个时刻，保存为本次锁定的计划时间。幂等重放沿用第一次保存的结果。
+
+### 每日执行计划
+
+- 管理员通过 `GET /daily-plans` 列出本客户计划；`POST /daily-plans` 保存固定的指派建单配置，另传 `local_time`、`time_zone` 和 `jitter_seconds`。重放原幂等键返回同一计划。复用建单校验，支持项目、角色、目标数量、编排和步骤等待。计划的目标不保存绝对截止时间，执行每次新建会话。计划时间窗口不得跨本地日期。
+- `PATCH /daily-plans/{plan_id}` 传 `{enabled: boolean}` 暂停或启用。同一值重复提交不重设启用时间。新建或重新启用时开始下一次当地基准，正好处于基准可生成当天的单。中台按 02 文档自动生成并下发当天已到基准的单，复用定时队列及 MCP 通知。
 
 ## 入口 Agent
 

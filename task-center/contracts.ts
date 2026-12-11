@@ -1,4 +1,4 @@
-import { goalSchema } from './model.ts';
+import { goalSchema, timing } from './model.ts';
 
 const name = { type: 'string', minLength: 1, maxLength: 120 };
 const text = { type: 'string', minLength: 1, maxLength: 200 };
@@ -20,10 +20,22 @@ export const utcTimestamp = goalSchema.properties.due_at;
 export const taskId = { type: 'string', pattern: '^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$' };
 export const scheduleItem = object({ task_id: taskId, planned_at: utcTimestamp });
 export const actionId = { type: 'string', pattern: '^[a-zA-Z0-9_-]{1,80}$' };
+const waitMs = { type: 'integer', minimum: 0, maximum: timing.maxRunMs };
+const jitterSeconds = { type: 'integer', minimum: 0, maximum: 86_399 };
 export const executionPlanningFields = {
   planned_at: utcTimestamp,
+  start_jitter_seconds: jitterSeconds,
+  step_waits: { type: 'array', minItems: 1, maxItems: 99,
+    items: object({ step_id: { ...text, maxLength: 200 }, min_ms: waitMs, jitter_ms: waitMs }) },
   orchestration: object({ schema_version: { const: 1 }, steps: {
     type: 'array', minItems: 1, maxItems: 30,
     items: object({ id: actionId, action: actionId, label: name, description: { type: 'string', minLength: 1, maxLength: 400 } }),
   } }),
 };
+export const dailyPlanInput = object({
+  task_type_id: text, task_name: name, target_executor_id: text, project_id: text, role_name: name,
+  goal: object({ target_count: goalSchema.properties.target_count }), idempotency_key: text,
+  orchestration: executionPlanningFields.orchestration, step_waits: executionPlanningFields.step_waits,
+  local_time: { type: 'string', pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' },
+  time_zone: { ...text, maxLength: 100 }, jitter_seconds: jitterSeconds,
+}, ['task_type_id', 'task_name', 'target_executor_id', 'idempotency_key', 'local_time', 'time_zone', 'jitter_seconds']);

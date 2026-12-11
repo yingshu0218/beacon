@@ -1,9 +1,9 @@
-import { ApiFailure, createTask, dispatchSchedule, dispatchTask, loadArtifact, loadExecutionBoard, loadExecutors, loadProject, loadProjects,
-  loadTaskCatalog, loadTaskDetail, loadTaskList, renameTemplate, saveProject,
+import { ApiFailure, createTask, dispatchSchedule, dispatchTask, loadArtifact, loadDailyPlans, loadExecutionBoard, loadExecutors, loadProject, loadProjects,
+  loadTaskCatalog, loadTaskDetail, loadTaskList, renameTemplate, saveDailyPlan, saveProject, setDailyPlanEnabled,
   type AssignedTaskInput, type CatalogType, type Device, type DispatchMode, type ExecutionBoard, type ExecutionGoal, type Project, type TaskCatalog, type TaskDetail,
-  type TaskListItem, type TaskPage, type TaskStatus } from './api.ts';
+  type DailyPlan, type TaskListItem, type TaskPage, type TaskStatus } from './api.ts';
 import { refreshActionClocks, renderActionFlow, taskActionNodes } from './action-flow.ts';
-import { readSchedule, renderExecutionBoard, renderSchedule } from './execution-board.ts';
+import { readSchedule, renderDailyPlans, renderExecutionBoard, renderSchedule } from './execution-board.ts';
 
 const statuses = { pending: '待领取', running: '执行中', waiting_human: '待人工', succeeded: '已完成', failed: '失败', canceled: '已取消' };
 const stepStatuses = { ...statuses, completed: '已完成', pending: '等待执行', waiting_human: '等待人工' };
@@ -39,10 +39,10 @@ function renderTemplates(catalog: TaskCatalog) {
   return `<section class="page"><header class="page-head"><h1>任务</h1></header>
     ${cards ? `<div class="template-grid">${cards}</div>` : '<p>当前没有任务模板。</p>'}</section>`;
 }
-function chooseExecutionTemplate(catalog: TaskCatalog) {
+function chooseExecutionTemplate(catalog: TaskCatalog, daily = false) {
   const cards = catalog.task_types.filter(type => type.executor_configured && !type.draft).map(type =>
     `<article class="panel template-card"><h2>${esc(type.name)}</h2>${templateGoal(type)}<div class="schedule-actions">
-      <a class="btn sm primary" href="${templateLink(type.id)}/new/plan">创建执行单</a>
+      <a class="btn sm primary" href="${templateLink(type.id)}/new/${daily ? 'daily' : 'plan'}">${daily ? '创建每日计划' : '创建执行单'}</a>
       <a class="btn sm" href="${templateLink(type.id)}">查看项目</a></div></article>`).join('');
   return `<section class="page"><a class="task-back" href="#execution-board/plan">‹ 返回今日任务编排</a>
     <header class="page-head"><h1>选择任务模板</h1></header>
@@ -127,22 +127,43 @@ function agentField(type: CatalogType, devices: Device[], previous = '') {
     <option value="">${available.length ? '选择执行 Agent' : '等待已配置的 Agent 接入'}</option>${options}</select>`;
 }
 
-function renderForm(type: CatalogType, devices: Device[], project?: Project, resume = false, fromSchedule = false) {
-  const back = fromSchedule ? '#execution-board/plan' : project ? projectLink(project.id) : templateLink(type.id);
+function renderForm(type: CatalogType, devices: Device[], project?: Project, resume = false, fromSchedule = false, daily = false) {
+  const toSchedule = fromSchedule || (daily && !project);
+  const back = toSchedule ? '#execution-board/plan' : project ? projectLink(project.id) : templateLink(type.id);
   const goal = type.goal ? `<div class="field"><label for="target-count">目标数量（${esc(type.completion_unit ?? '')}）</label>
     <input required class="input" type="number" id="target-count" name="target_count" min="1" step="1"
     value="${type.goal.default_count}" ${type.goal.fixed ? 'readonly' : ''}></div>
-    <div class="field"><label for="due-at">目标截止时间（可选）</label>
-    <input class="input" type="datetime-local" id="due-at" name="due_at"></div>` : '';
-  return `<section class="page task-create"><a class="task-back" href="${back}">‹ ${fromSchedule ? '返回今日任务编排' : '返回执行记录'}</a>
-    <header class="page-head"><div><h1>${resume ? '继续原 DSH 会话' : '创建执行单'}</h1><div class="sub">${esc(project?.name ?? type.name)} · v${type.version}</div></div></header>
+    <div class="field" id="task-due-field" ${daily ? 'hidden' : ''}><label for="due-at">目标截止时间（可选）</label>
+    <input class="input" type="datetime-local" id="due-at" name="due_at" ${daily ? 'disabled' : ''}></div>` : '';
+  const singleTime = fromSchedule ? '' : `<fieldset class="task-timing" id="task-once" ${daily ? 'hidden disabled' : ''}>
+    <div class="field"><label for="planned-at">计划执行时间（可选）</label><input class="input" type="datetime-local" id="planned-at" name="planned_at"></div>
+    <div class="field"><label for="start-jitter">启动最多延后（秒）</label><input class="input" inputmode="numeric" pattern="[0-9]{1,5}" id="start-jitter" name="start_jitter_seconds" value="0"></div>
+    </fieldset>`;
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const dailyTime = resume ? '' : `<fieldset class="task-timing" id="task-daily" ${daily ? '' : 'hidden disabled'}>
+    <div class="field"><label for="daily-time">每日基准时刻</label><input required class="input" type="time" id="daily-time" name="local_time"></div>
+    <div class="field"><label for="daily-zone">时区</label><input required class="input" id="daily-zone" name="time_zone" value="${esc(timeZone)}"></div>
+    <div class="field"><label for="daily-jitter">启动最多延后（秒）</label><input required class="input" inputmode="numeric" pattern="[0-9]{1,5}" id="daily-jitter" name="jitter_seconds" value="0"></div>
+    </fieldset>`;
+  const waitRows = (type.workflow ?? []).slice(1).map((step, index) => `<fieldset class="task-timing">
+    <legend>${esc(step.label)}</legend>
+    <div class="field"><label for="wait-min-${index}">开始前至少等待（秒）</label>
+      <input class="input" inputmode="decimal" pattern="[0-9]{1,5}([.][0-9]{1,3})?" id="wait-min-${index}" name="wait_min_${index}" placeholder="0"></div>
+    <div class="field"><label for="wait-jitter-${index}">最多额外等待（秒）</label>
+      <input class="input" inputmode="decimal" pattern="[0-9]{1,5}([.][0-9]{1,3})?" id="wait-jitter-${index}" name="wait_jitter_${index}" placeholder="0"></div>
+    </fieldset>`).join('');
+  return `<section class="page task-create"><a class="task-back" href="${back}">‹ ${toSchedule ? '返回今日任务编排' : '返回执行记录'}</a>
+    <header class="page-head"><div><h1 id="task-create-title">${resume ? '继续原 DSH 会话' : daily ? '创建每日计划' : '创建执行单'}</h1><div class="sub">${esc(project?.name ?? type.name)} · v${type.version}</div></div></header>
     <form class="panel" id="task-create" method="post"><div class="panel-body task-form-fields">
     <div class="field"><label for="task-name">执行单名称</label><input required class="input" id="task-name" name="task_name" maxlength="120" autocomplete="off"></div>
     ${project ? '<div class="field"><label for="role-name">角色名称</label><input class="input" id="role-name" name="role_name" required maxlength="120" placeholder="如 获客员工"></div>' : ''}
     ${goal}<div class="field" id="task-agent-field">${agentField(type, devices)}</div>
-    ${fromSchedule ? '' : '<div class="field"><label for="planned-at">计划执行时间（可选）</label><input class="input" type="datetime-local" id="planned-at" name="planned_at"></div>'}
+    ${resume ? '' : `<div class="field"><label for="task-recurrence">执行频率</label>
+      <select class="input" id="task-recurrence" name="schedule_mode"><option value="once">单次</option>
+      <option value="daily" ${daily ? 'selected' : ''}>每天</option></select></div>`}
+    ${singleTime}${dailyTime}${waitRows ? `<details><summary>步骤等待</summary>${waitRows}</details>` : ''}
     <div class="notice" role="alert" id="task-create-error"></div></div>
-    <div class="panel-foot"><a class="btn" href="${back}">取消</a><button type="submit" class="btn primary">创建执行单</button></div></form></section>`;
+    <div class="panel-foot"><a class="btn" href="${back}">取消</a><button type="submit" class="btn primary">${daily ? '创建每日计划' : '创建执行单'}</button></div></form></section>`;
 }
 
 function evidence(artifactId: string, label: string) {
@@ -224,11 +245,11 @@ function renderDetail(detail: TaskDetail, selectedClaim?: string, dispatching = 
 }
 
 type View = { key: string; client: string; kind: 'templates' | 'choose-template' | 'board' | 'schedule' | 'list' | 'new' | 'detail' | 'project-form'; id: string;
-  waiting: boolean; projectRoute: boolean; fromSchedule?: boolean; template?: CatalogType; project?: Project; projects?: Project[];
+  waiting: boolean; projectRoute: boolean; fromSchedule?: boolean; dailyDefault?: boolean; template?: CatalogType; project?: Project; projects?: Project[];
   resume?: { task_id: string; claim_id: string }; resumeExecutor?: string;
   before: string[]; next: string | null; status?: TaskStatus; selectedClaim?: string; reading: boolean; snapshot?: string;
   detail?: TaskDetail; catalog?: TaskCatalog; devices?: Device[]; input?: { serialized: string; key: string }; creating?: boolean;
-  list?: TaskPage; board?: ExecutionBoard; planningDay?: Date; dispatching: Set<string>; actionError?: string };
+  list?: TaskPage; board?: ExecutionBoard; plans?: DailyPlan[]; planningDay?: Date; dispatching: Set<string>; actionError?: string };
 
 export function taskViews(main: HTMLElement, expired: () => void) {
   let view: View | undefined;
@@ -280,7 +301,7 @@ export function taskViews(main: HTMLElement, expired: () => void) {
       } else if (state.kind === 'templates') {
         draw(state, renderTemplates(await loadTaskCatalog(state.client)));
       } else if (state.kind === 'choose-template') {
-        draw(state, chooseExecutionTemplate(await loadTaskCatalog(state.client)));
+        draw(state, chooseExecutionTemplate(await loadTaskCatalog(state.client), state.dailyDefault));
       } else if (state.kind === 'board') {
         const day = new Date();
         state.board = await loadExecutionBoard(state.client, day);
@@ -288,10 +309,14 @@ export function taskViews(main: HTMLElement, expired: () => void) {
       } else if (state.kind === 'schedule') {
         if (state.board) return;
         const day = new Date();
-        const [board, devices] = await Promise.all([loadExecutionBoard(state.client, day, true), loadExecutors({ clientId: state.client })]);
+        const [board, devices, plans] = await Promise.all([
+          loadExecutionBoard(state.client, day, true), loadExecutors({ clientId: state.client }), loadDailyPlans(state.client),
+        ]);
         state.board = board;
+        state.devices = devices;
+        state.plans = plans;
         state.planningDay = day;
-        draw(state, renderSchedule(board, devices, day));
+        draw(state, renderSchedule(board, devices, day, plans));
       } else if (state.kind === 'project-form') {
         if (state.catalog) return;
         const [catalog, project] = await Promise.all([loadTaskCatalog(state.client), state.projectRoute ? loadProject(state.client, state.id) : undefined]);
@@ -316,7 +341,7 @@ export function taskViews(main: HTMLElement, expired: () => void) {
           state.catalog = catalog;
           const devices = candidates(state, rows);
           state.catalog = catalog; state.devices = devices;
-          draw(state, renderForm(state.template, devices, project, Boolean(state.resume), state.fromSchedule));
+          draw(state, renderForm(state.template, devices, project, Boolean(state.resume), state.fromSchedule, state.dailyDefault));
           updateAgentOptions(state);
         } else {
           const devices = candidates(state, rows);
@@ -366,13 +391,15 @@ export function taskViews(main: HTMLElement, expired: () => void) {
     const [page, panel, template, action, resumeClaim] = route.split('/');
     const waiting = route === 'waiting';
     const projectRoute = page === 'projects';
-    const kind = route === 'execution-board/plan' ? 'schedule' : route === 'execution-board' ? 'board' : route === 'tasks/new' ? 'choose-template'
+    const kind = route === 'execution-board/plan' ? 'schedule' : route === 'execution-board' ? 'board'
+      : route === 'tasks/new' || route === 'tasks/new/daily' ? 'choose-template'
       : projectRoute ? (template === 'new' ? 'new' : template === 'edit' ? 'project-form' : 'list')
       : panel === 'template' ? (action === 'new' ? 'new' : action === 'project' ? 'project-form' : 'list')
         : panel?.startsWith('task_') ? 'detail' : waiting ? 'list' : 'templates';
     const id = projectRoute || kind === 'detail' ? panel! : template ?? '';
     const resume = projectRoute && template === 'new' && action && resumeClaim ? { task_id: action, claim_id: resumeClaim } : undefined;
-    view = { key, client, id, kind, waiting, projectRoute, resume, fromSchedule: page === 'tasks' && action === 'new' && resumeClaim === 'plan', before: [], next: null,
+    view = { key, client, id, kind, waiting, projectRoute, resume, dailyDefault: route === 'tasks/new/daily' || (action === 'new' && resumeClaim === 'daily'),
+      fromSchedule: page === 'tasks' && action === 'new' && resumeClaim === 'plan', before: [], next: null,
       reading: false, dispatching: new Set<string>() };
     draw(view, '<section class="page"><p role="status">正在读取任务中心…</p></section>');
     void refresh();
@@ -381,7 +408,18 @@ export function taskViews(main: HTMLElement, expired: () => void) {
   main.addEventListener('change', event => {
     const target = event.target as HTMLSelectElement;
     if (!view) return;
-    if (target.id === 'task-attempt' && view.detail) {
+    if (target.id === 'task-recurrence') {
+      const daily = target.value === 'daily';
+      for (const [selector, hide] of [['#task-once', daily], ['#task-daily', !daily]] as const) {
+        const fields = main.querySelector<HTMLFieldSetElement>(selector);
+        if (fields) { fields.hidden = hide; fields.disabled = hide; }
+      }
+      const due = main.querySelector<HTMLElement>('#task-due-field');
+      if (due) { due.hidden = daily; due.querySelector('input')!.disabled = daily; }
+      const title = daily ? '创建每日计划' : '创建执行单';
+      main.querySelector('#task-create-title')!.textContent = title;
+      target.form!.querySelector('button[type="submit"]')!.textContent = title;
+    } else if (target.id === 'task-attempt' && view.detail) {
       view.selectedClaim = target.value || undefined;
       drawDispatchable(view);
       main.querySelector<HTMLElement>('#task-attempt')?.focus();
@@ -472,6 +510,7 @@ export function taskViews(main: HTMLElement, expired: () => void) {
     if (submit.disabled) return;
     e.textContent = '';
     const fields = new FormData(form);
+    const daily = fields.get('schedule_mode') === 'daily';
     const input: Omit<AssignedTaskInput, 'idempotency_key'> = { task_type_id: state.template?.id ?? state.id, task_name: String(fields.get('task_name') ?? '').trim(),
       target_executor_id: String(fields.get('target_executor_id') ?? '') } satisfies Omit<AssignedTaskInput, 'idempotency_key'>;
     if (!input.task_name) { e.textContent = '请填写任务名称。'; return; }
@@ -495,10 +534,24 @@ export function taskViews(main: HTMLElement, expired: () => void) {
       if (!Number.isFinite(date.valueOf()) || date.getTime() <= Date.now()) { e.textContent = '计划时间须晚于当前时间。'; return; }
       input.planned_at = date.toISOString();
     }
-    const serialized = JSON.stringify(input);
+    const waits = (state.template?.workflow ?? []).slice(1).map((step, index) => ({
+      step_id: step.id, min_ms: Math.round(Number(fields.get('wait_min_' + index)) * 1000),
+      jitter_ms: Math.round(Number(fields.get('wait_jitter_' + index)) * 1000),
+    })).filter(wait => wait.min_ms || wait.jitter_ms);
+    if (waits.length) input.step_waits = waits;
+    const jitter = Number(fields.get('start_jitter_seconds'));
+    if (jitter) input.start_jitter_seconds = jitter;
+    const timing = daily ? { local_time: String(fields.get('local_time')), time_zone: String(fields.get('time_zone')).trim(),
+      jitter_seconds: Number(fields.get('jitter_seconds')) } : undefined;
+    const serialized = JSON.stringify({ ...input, ...timing });
     if (state.input?.serialized !== serialized) state.input = { key: crypto.randomUUID(), serialized };
     state.creating = true; submit.disabled = true;
     try {
+      if (timing) {
+        await saveDailyPlan(state.client, { ...input, ...timing, idempotency_key: state.input.key });
+        if (view === state) location.hash = 'execution-board/plan';
+        return;
+      }
       const made = await createTask(state.client, { ...input, idempotency_key: state.input.key });
       if (view === state) {
         location.hash = state.fromSchedule ? 'execution-board/plan' : input.planned_at ? taskLink(made.task_id)
@@ -518,9 +571,25 @@ export function taskViews(main: HTMLElement, expired: () => void) {
     if (button.dataset.taskPage === 'next' && state.next && !state.reading) { state.before.push(state.next); void refresh(); }
     if (button.dataset.taskPage === 'prev' && !state.reading) { state.before.pop(); void refresh(); }
     if (button.dataset.dispatch) void startTask(state, button.dataset.dispatch);
+    if (button.dataset.dailyPlan && state.plans) void toggleDailyPlan(state, button);
     if (button.dataset.artifact && state.detail) void showArtifact(state, button.dataset.artifact);
     if (button.hasAttribute('data-template-reset') && state.template) void restoreTemplateName(state, state.template.id);
   });
+
+  async function toggleDailyPlan(state: View, button: HTMLButtonElement) {
+    const notice = main.querySelector('#daily-plans-error')!;
+    notice.textContent = '';
+    button.disabled = true;
+    try {
+      const plan = await setDailyPlanEnabled(state.client, button.dataset.dailyPlan!, button.dataset.enable === 'true');
+      state.plans = state.plans!.map(row => row.id === plan.id ? plan : row);
+      if (view === state) main.querySelector('#daily-plans')!.innerHTML = renderDailyPlans(state.plans, state.devices ?? []);
+    } catch (error) {
+      if (view !== state) return;
+      if (error instanceof ApiFailure && error.status === 401) expired();
+      else notice.textContent = errorText(error);
+    } finally { button.disabled = false; }
+  }
 
   async function restoreTemplateName(state: View, id: string) {
     try {

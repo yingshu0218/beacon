@@ -137,6 +137,7 @@ function dshSession(ctx: DshHost, sessionSettings: SessionSettings,
     if (resume && (managed.has(resume) || ctx.agents.get(resume))) return unavailable;
     let result: Promise<Completion> | undefined;
     let toolCalls = 0;
+    const waitBudget = task.step_waits?.reduce((total, wait) => total + wait.min_ms + wait.jitter_ms, 0) ?? 0;
     /* 任务会话默认用 Profile 的模型；配置了 taskModels 时按任务类型单独指定，
      * 免得某个任务的模型不可用把整套核对待住。 */
     const override = taskModels?.[task.task_type_id] ?? taskModels?.default;
@@ -147,7 +148,8 @@ function dshSession(ctx: DshHost, sessionSettings: SessionSettings,
       setup(agentCtx) {
         agentCtx.tools.restrict({ allow: [] });
         agentCtx.tools.register({ name: module.session.toolName, description: module.session.toolDescription,
-          parameters: (module.session.parameters ?? {}) as Record<string, unknown>, output: textOutput, timeoutMs: module.session.timeoutMs ?? 180_000,
+          parameters: (module.session.parameters ?? {}) as Record<string, unknown>, output: textOutput,
+          timeoutMs: Math.min(2 ** 31 - 1, (module.session.timeoutMs ?? 180_000) + waitBudget),
           async execute(args, tool) {
             toolCalls += 1;
             signal.throwIfAborted();
@@ -321,7 +323,7 @@ export function apply(ctx: DshHost, config: Config) {
     if (token || !config.autoEnroll) return token;
     return enroll();
   };
-  const center = new BeaconMcpClient(endpoint, resolveToken, () => wake(), { plugin_id: 'beacon.dsh', protocol_version: 1, max_concurrency: maxConcurrency, account_ids: accountIds,
+  const center = new BeaconMcpClient(endpoint, resolveToken, () => wake(), { plugin_id: 'beacon.dsh', protocol_version: 1, max_concurrency: maxConcurrency, account_ids: accountIds, step_waits: true,
     supported_task_types: supported });
   const managed = new Set<string>();
   const worker = new BeaconRunner(center, browser, dshSession(ctx, sessionSettings, resolveSessionDirectory, center, managed, taskModels), modules, { get defaultProfile() { return defaultProfile; }, liepinEntryUrl, accountProfiles, maxConcurrency, ...(only ? { taskTypes: only } : {}),

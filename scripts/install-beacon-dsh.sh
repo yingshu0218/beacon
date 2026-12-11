@@ -21,9 +21,10 @@ package_matches() {
 }
 
 main() {
-  local version=1.5.0
-  local expected_checksum=eb4ebf5c4e874f650604c6aae89142657d4ff33f33dd8d4d0b9b6f1aa302dac1
+  local version=1.28.3
+  local expected_checksum=2bec3b543fa132f06109519c37bed2c807072f52f7965f415b702469da1eea98
   local cli=${BEACON_DSH_CLI:-'/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'}
+  local profile=${BEACON_DSH_PROFILE:-desktop}
   local package_dir=${BEACON_DSH_PACKAGE_DIR:-"$HOME/.dsh/beacon/packages"}
   local filename="beacon-dsh-plugin-$version.tgz"
   local download_url="https://test.fpigeon.fun/downloads/beacon-dsh/$filename"
@@ -44,7 +45,7 @@ main() {
     download_package
   fi
 
-  "$cli" plugin --profile desktop add "$package"
+  "$cli" plugin --profile "$profile" add "$package"
   printf 'Beacon DSH 插件 %s 已安装。请重启 DeepSeek Harness。\n' "$version"
 }
 

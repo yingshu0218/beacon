@@ -11,7 +11,7 @@ import type { NativeCenter } from './runner.ts';
 const uri = 'beacon://queue';
 const owner = (task: Claim) => ({ task_id: task.id, claim_id: task.claim_id });
 const timeout = 12_000;
-export const pluginVersion = '1.28.1';
+export const pluginVersion = '1.28.3';
 /** Bounded retry budget for one call: rides out a short link loss instead of dropping the write. */
 export const retryPolicy = { attempts: 4, baseDelayMs: 400, factor: 3, maxDelayMs: 3_000 } as const;
 export interface RetryOption { attempts?: number; baseDelayMs?: number }
@@ -32,6 +32,7 @@ export class BeaconMcpClient implements NativeCenter {
   private readonly token: () => Promise<string | undefined>;
   private readonly updated: () => void;
   private readonly registration: Omit<NativeRegistration, 'plugin_version'>;
+  private readonly waitSupport = new WeakSet<Client>();
   private readonly retry: { attempts: number; baseDelayMs: number };
   private connection?: Promise<Client>;
 
@@ -45,9 +46,14 @@ export class BeaconMcpClient implements NativeCenter {
   }
 
   async refreshCapabilities(types: NativeRegistration['supported_task_types'], signal: AbortSignal) {
-    await this.call('beacon_register', { ...this.registration, plugin_version: pluginVersion,
-      supported_task_types: types }, signal);
+    await this.request(signal, (client, stop) => this.register(client, types, stop));
     this.registration.supported_task_types = types;
+  }
+
+  private register(client: Client, types: NativeRegistration['supported_task_types'], signal: AbortSignal) {
+    const { step_waits, ...registration } = this.registration;
+    return call(client, 'beacon_register', { ...registration, plugin_version: pluginVersion, supported_task_types: types,
+      ...(step_waits && this.waitSupport.has(client) ? { step_waits } : {}) }, signal);
   }
 
   private async connect() {
@@ -70,7 +76,14 @@ export class BeaconMcpClient implements NativeCenter {
     });
     try {
       await client.connect(transport, { signal, timeout });
-      await call(client, 'beacon_register', { plugin_version: pluginVersion, ...this.registration }, signal).catch(error => {
+      if (this.registration.step_waits) {
+        const catalog = await client.listTools(undefined, { signal, timeout }).catch(error => {
+          if (!(error instanceof McpError && error.code === ErrorCode.MethodNotFound)) throw error;
+        });
+        const schema = catalog?.tools.find(tool => tool.name === 'beacon_register')?.inputSchema;
+        if (schema?.properties?.step_waits) this.waitSupport.add(client);
+      }
+      await this.register(client, this.registration.supported_task_types, signal).catch(error => {
         if (!(error instanceof McpError && error.code === ErrorCode.MethodNotFound)) throw error;
       });
       await client.subscribeResource({ uri }, { signal, timeout });

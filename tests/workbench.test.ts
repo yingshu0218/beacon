@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createTask, dispatchTask, loadArtifact, loadExecutorOverview, loadExecutors, loadTaskList } from '../workbench/api.ts';
 
 test('总览从同一批设备计算在线数，并区分无上报与执行数为零', async () => {
@@ -35,6 +36,18 @@ test('看板仅在同时知道目标和实际完成量时展示进度条', async
   assert.match(render({ target_count: 5 }), /目标 5 次/);
   assert.doesNotMatch(render({ target_count: 5 }), /<progress/);
   assert.doesNotMatch(render({ completed_count: 3 }), /<progress/);
+});
+
+test('安装指令按系统提供同源安装脚本，并且可以直接发给 DSH', async () => {
+  const { pluginInstallInstruction } = await import('../workbench/plugin-install.ts');
+  const instruction = pluginInstallInstruction('https://beacon.example');
+  assert.match(instruction, /使用本机 Shell/);
+  const { version } = JSON.parse(readFileSync(new URL('../worker-dsh/native/package.json', import.meta.url), 'utf8'));
+  const scripts = 'https://beacon.example/downloads/beacon-dsh/install-' + version;
+  assert.ok(instruction.includes('Windows 下载并运行 ' + scripts + '.ps1'));
+  assert.ok(instruction.includes('macOS 下载并用 Bash 运行 ' + scripts + '.sh'));
+  assert.match(instruction, /Profile/);
+  assert.match(instruction, /重启 DeepSeek Harness/);
 });
 
 test('工作台只从管理接口取当前客户的设备，鉴权失败或网络故障不能变成空列表', async () => {

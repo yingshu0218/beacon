@@ -1,5 +1,6 @@
 import { pluginStatus, approveDevice, publishRelease, loadDeviceManagement, type DeviceManagement, ApiFailure, endSession, loadExecutorOverview, readSession, type Device, type ExecutorOverview, type WebSession } from './api.ts';
 import { taskViews } from './tasks.ts';
+import { pluginInstallInstruction } from './plugin-install.ts';
 import { browserStatus, renderOverview } from './overview.ts';
 import { legacyPostingNodes, locateFlowStep, observationActionNodes, postingNodes, refreshActionClocks, renderActionDetails, renderActionFlow, tracedActionNodes } from './action-flow.ts';
 
@@ -34,7 +35,7 @@ function route() {
   const page = location.hash.slice(1);
   if (page === 'execution-board/plan') return 'execution-board';
   if (/^employees\/exe_[0-9A-HJKMNP-TV-Z]{26}(?:\/(?:[0-9a-f]{24}|job-[1-9][0-9]{0,15}))?$/.test(page)) return 'employees';
-  if (/^tasks\/(?:new|task_[0-9A-HJKMNP-TV-Z]{26}|template\/[a-zA-Z0-9_-]+(?:\/(?:new(?:\/plan)?|project))?)$/.test(page)
+  if (/^tasks\/(?:new(?:\/daily)?|task_[0-9A-HJKMNP-TV-Z]{26}|template\/[a-zA-Z0-9_-]+(?:\/(?:new(?:\/(?:plan|daily))?|project))?)$/.test(page)
     || /^projects\/prj_[0-9A-HJKMNP-TV-Z]{26}(?:\/(?:edit|new(?:\/task_[0-9A-HJKMNP-TV-Z]{26}\/evt_[0-9A-HJKMNP-TV-Z]{26})?))?$/.test(page)) return 'tasks';
   return Object.hasOwn(titles, page) ? page : 'overview';
 }
@@ -109,6 +110,7 @@ function executorTable(rows: Device[], connectorVersion: string | null, manageme
     + (row.protocol_version ? row.max_concurrency ?? '不设限' : '1') + '</td><td class="mono">'
     + escapeText(time(row.last_heartbeat_at)) + '</td><td class="mono">' + escapeText(row.id) + '</td></tr>').join('');
   return '<section class="page">' + heading('执行器', '中台连接器版本 · ' + (connectorVersion ? 'v' + connectorVersion : '暂不可用'))
+    + '<div class="section-title"><h2>安装 Beacon 插件</h2><button class="btn" type="button" data-copy-plugin-install>复制 DSH 安装指令</button></div>'
     + controls + '<div class="panel executor-panel"><table class="tbl"><thead><tr><th>机器名</th><th>执行器类型</th><th>状态</th><th>Beacon 插件版本</th>'
     + '<th>任务能力</th><th>并发上限</th><th>最近确认</th><th>执行器 ID</th></tr></thead>'
     + '<tbody>' + body + '</tbody></table>' + (rows.length ? '' : empty('尚无已接入设备', '在本机 DSH 中启用 Beacon MCP 服务后，设备会显示在这里。')) + '</div></section>';
@@ -237,6 +239,17 @@ main.addEventListener('change', event => {
 });
 
 main.addEventListener('click', async event => {
+  const copy = (event.target as Element).closest<HTMLButtonElement>('[data-copy-plugin-install]');
+  if (copy && session) {
+    const instruction = pluginInstallInstruction(location.origin);
+    try {
+      await navigator.clipboard.writeText(instruction);
+      copy.textContent = '已复制，发送给 DSH';
+    } catch {
+      window.prompt('复制这条指令并发送给 DSH', instruction);
+    }
+    return;
+  }
   const button = (event.target as Element).closest<HTMLButtonElement>('[data-approve-device]');
   if (!button || !session) return;
   const id = button.dataset.approveDevice!;
