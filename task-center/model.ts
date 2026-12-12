@@ -96,7 +96,17 @@ export interface NativeAvailability { available_account_ids: string[]; allow_unb
 export const observedActionIds = ['goto', 'customer.pick', 'title.fill', 'category.pick', 'city.pick', 'salary.pick', 'years.pick',
   'edu.pick', 'desc.fill', 'agreement.check', 'screenshot.pre', 'submit', 'screenshot.post'] as const satisfies readonly ObservedActionId[];
 export const observedActionStates = ['running', 'completed', 'failed', 'stopped'] as const satisfies readonly ObservedActionState[];
+export const updateStates = ['disabled', 'checking', 'unpublished', 'current', 'newer', 'available', 'drain',
+  'install', 'installing', 'reloading', 'restart_required', 'failed'] as const;
+export interface Maintenance {
+  update: typeof updateStates[number];
+  paused: boolean;
+  target?: string;
+  sync: 'unknown' | 'syncing' | 'ok' | 'partial' | 'failed';
+  latency_ms?: number;
+}
 export interface NativePresence {
+  maintenance?: Maintenance;
   browser: 'ready' | 'offline' | 'unconfigured'; ordinary_running: number; observed_session?: NativeObservation;
 }
 export interface ProjectMaterials {

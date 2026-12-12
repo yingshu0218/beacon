@@ -266,3 +266,22 @@ test('账号恢复限本客户和小红书站点，重放保持幂等', async t 
   assert.equal((await f.request('PATCH','accounts/'+f.accounts[0]!.id,{status:'active'})).statusCode,404);
   for (let i=0;i<2;i++) assert.equal((await f.request('PATCH',path,{status:'active'})).json().account.status,'active');
 });
+
+test('DSH 主动核对已登记模板及脚本，仅回报白名单内的维护状态', async t => {
+  const f = await setup(t);
+  const worker = await f.connect(f.worker.token);
+  const { executor_id } = await worker.value('beacon_register', {
+    plugin_id:'beacon.dsh',protocol_version:1,plugin_version:'1.31.0',account_ids:[],max_concurrency:null,
+    supported_task_types:[{id:'xiaohongshu_leads',version:2,ready:false}],
+  });
+  const result = await worker.value('beacon_sync_status');
+  assert.deepEqual(result.templates,[{id:'xiaohongshu_leads',version:2,compatible:true,script:'unavailable'}]);
+  const maintenance = { update:'restart_required',paused:true,target:'1.32.0',sync:'ok',latency_ms:10 };
+  const report = { browser:'unconfigured',ordinary_running:0,maintenance };
+  await worker.value('beacon_presence',report);
+  const row = (await f.request('GET','executors')).json().executors.find((v:{id:string})=>v.id===executor_id);
+  assert.deepEqual(row.presence.maintenance,maintenance);
+  for (const bad of [{path:'private'},{target:'invalid'},{latency_ms:-1},{update:'unknown'}]) {
+    assert.equal((await worker.call('beacon_presence',{...report,maintenance:{...maintenance,...bad}})).isError,true);
+  }
+});

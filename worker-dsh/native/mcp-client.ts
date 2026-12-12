@@ -11,7 +11,7 @@ import type { NativeCenter } from './runner.ts';
 const uri = 'beacon://queue';
 const owner = (task: Claim) => ({ task_id: task.id, claim_id: task.claim_id });
 const timeout = 12_000;
-export const pluginVersion = '1.30.0';
+export const pluginVersion = '1.31.0';
 /** Bounded retry budget for one call: rides out a short link loss instead of dropping the write. */
 export const retryPolicy = { attempts: 4, baseDelayMs: 400, factor: 3, maxDelayMs: 3_000 } as const;
 export interface RetryOption { attempts?: number; baseDelayMs?: number }
@@ -32,6 +32,7 @@ export class BeaconMcpClient implements NativeCenter {
   private readonly token: () => Promise<string | undefined>;
   private readonly updated: () => void;
   private readonly registration: Omit<NativeRegistration, 'plugin_version'>;
+  private readonly maintenanceSupport = new WeakSet<Client>();
   private readonly waitSupport = new WeakSet<Client>();
   private readonly retry: { attempts: number; baseDelayMs: number };
   private connection?: Promise<Client>;
@@ -80,6 +81,7 @@ export class BeaconMcpClient implements NativeCenter {
         const catalog = await client.listTools(undefined, { signal, timeout }).catch(error => {
           if (!(error instanceof McpError && error.code === ErrorCode.MethodNotFound)) throw error;
         });
+        if (catalog?.tools.some(tool => tool.name === 'beacon_sync_status')) this.maintenanceSupport.add(client);
         const schema = catalog?.tools.find(tool => tool.name === 'beacon_register')?.inputSchema;
         if (schema?.properties?.step_waits) this.waitSupport.add(client);
       }
@@ -126,6 +128,13 @@ export class BeaconMcpClient implements NativeCenter {
     return this.request(signal, (client, stop) => call<T>(client, name, args, stop));
   }
 
+  status(signal: AbortSignal) {
+    return this.call<{ executor_id: string; status: string }>('beacon_status', {}, signal);
+  }
+  syncStatus(signal: AbortSignal) {
+    return this.call<{ templates: { id: string; version: number | null; compatible: boolean;
+      script: 'available' | 'bundled' | 'unavailable' }[] }>('beacon_sync_status', {}, signal);
+  }
   async queueReady(signal: AbortSignal) {
     return this.request(signal, async (client, stop) => {
       const content = (await client.readResource({ uri }, { signal: stop, timeout })).contents[0];
@@ -138,7 +147,11 @@ export class BeaconMcpClient implements NativeCenter {
   async claim(mode: ClaimMode, request_id: string, signal: AbortSignal, availability?: NativeAvailability) {
     return (await this.call<{ task: Claim | null }>('beacon_claim', { mode, request_id, ...availability }, signal)).task;
   }
-  async presence(value: NativePresence, signal: AbortSignal) { await this.call('beacon_presence', { ...value }, signal); }
+  async presence(value: NativePresence, signal: AbortSignal) {
+    const { maintenance, ...base } = value;
+    await this.request(signal, (client, stop) => call(client, 'beacon_presence',
+      maintenance && this.maintenanceSupport.has(client) ? { ...base, maintenance } : base, stop));
+  }
   async session(task: Claim, session_id: string, signal: AbortSignal) {
     await this.call('beacon_session', { ...owner(task), session_id }, signal);
   }

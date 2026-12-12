@@ -1,3 +1,4 @@
+import type { Maintenance } from '../../task-center/model.ts';
 import { fork } from 'node:child_process';
 import { createPublicKey } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -19,13 +20,19 @@ export function installedProfile(home: string, path: string, configured?: string
   return profile;
 }
 
-async function runInstaller(envelope: UpdateJob['envelope'], publicKey: string, configured?: string) {
-  const home = process.env.DSH_HOME || join(homedir(), '.dsh');
-  const profile = installedProfile(home, fileURLToPath(new URL('./package.json', import.meta.url)), configured);
+export async function installationRoot(homePath: string, packagePath: string, configured?: string) {
+  const home = await realpath(homePath);
+  const loaded = await realpath(packagePath);
+  const profile = installedProfile(home, loaded, configured);
   const root = join(home, 'profiles', profile);
   const manifest = join(root, 'node_modules', '@beacon', 'dsh-plugin', 'package.json');
-  if (await realpath(manifest) !== await realpath(fileURLToPath(new URL('./package.json', import.meta.url))))
-    throw new Error('当前插件与更新目标不匹配');
+  if (await realpath(manifest) !== loaded) throw new Error('当前插件与更新目标不匹配');
+  return { home, profile, root, manifest };
+}
+
+async function runInstaller(envelope: UpdateJob['envelope'], publicKey: string, configured?: string) {
+  const { home, profile, root, manifest } = await installationRoot(process.env.DSH_HOME || join(homedir(), '.dsh'),
+    fileURLToPath(new URL('./package.json', import.meta.url)), configured);
   await verifyInstalledFiles(dirname(manifest));
   const project = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
   const source = project.dependencies?.['@beacon/dsh-plugin'];
@@ -47,43 +54,89 @@ async function runInstaller(envelope: UpdateJob['envelope'], publicKey: string, 
   });
 }
 
+export interface HotReload {
+  runExclusive(operation: () => Promise<void>): Promise<void>;
+  reconcileProfile(ids: string[]): Promise<unknown>;
+}
+
+export async function reloadHost(host?: HotReload) {
+  if (!host?.runExclusive || !host.reconcileProfile) return;
+  await host.runExclusive(async () => { await host.reconcileProfile(['beacon-native']); });
+}
+
+interface UpdateRuntime {
+  fetch?: typeof fetch;
+  publicKey?: string;
+  install?: typeof runInstaller;
+  reload?: () => Promise<void>;
+  changed?: () => void;
+}
+
 export function updateCheck(endpoint: URL, token: () => Promise<string | undefined>,
-  worker: { idle(): Promise<void>; activeCount: number }, profile: string | undefined, policy: 'manual' | 'auto') {
+  worker: { idle(): Promise<void>; activeCount: number }, profile: string | undefined, policy: 'manual' | 'auto',
+  runtime: UpdateRuntime = {}) {
   const pinned = new URL('./release-public.pem', import.meta.url);
-  const publicKey = existsSync(pinned) ? readFileSync(pinned, 'utf8') : process.env.BEACON_RELEASE_PUBLIC_KEY;
-  const state = { paused: false, status: publicKey ? 'checking' : 'disabled', target: '' };
-  let checking = false;
-  async function check(signal: AbortSignal) {
-    if (!publicKey || checking || state.status === 'restart_required') return;
-    checking = true;
+  const publicKey = runtime.publicKey ?? (existsSync(pinned) ? readFileSync(pinned, 'utf8') : process.env.BEACON_RELEASE_PUBLIC_KEY);
+  const state: { paused: boolean; status: Maintenance['update']; target: string; checked_at?: string } =
+    { paused: false, status: publicKey ? 'checking' : 'disabled', target: '' };
+  let operation: Promise<void> | undefined;
+  let requested = false;
+  function change(status: Maintenance['update']) {
+    state.status = status;
+    runtime.changed?.();
+  }
+  async function activate(signal: AbortSignal) {
+    if (signal.aborted) return;
+    change('reloading');
+    try { await runtime.reload?.(); } catch { /* The verified package remains installed. */ }
+    // A real replacement disposes this instance. Never claim a new running
+    // version based on an installer exit code or host acknowledgement.
+    if (!signal.aborted) {
+      change('restart_required');
+      log('update_restart_required');
+    }
+  }
+  async function run(signal: AbortSignal) {
+    if (!publicKey) return;
+    if (state.status === 'restart_required') {
+      if (requested) await activate(signal);
+      return;
+    }
     let mandatory = state.paused;
     try {
+      change('checking');
       const credential = await token();
-      if (!credential) return;
-      const response = await fetch(new URL('./plugin-release', endpoint), {
+      if (!credential) throw new Error('未连接');
+      const response = await (runtime.fetch ?? fetch)(new URL('./plugin-release', endpoint), {
         headers: { authorization: 'Bearer ' + credential }, redirect: 'error',
         signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
       });
       if (!response.ok) throw new Error('版本查询失败');
       const { release } = await response.json() as { release: UpdateJob['envelope'] | null };
-      if (!release) { state.status = 'unpublished'; state.paused = false; return; }
+      state.checked_at = new Date().toISOString();
+      if (release === null) { state.target = ''; state.paused = false; change('unpublished'); return; }
       const manifest = verifyRelease(release, createPublicKey(publicKey));
       state.target = manifest.version;
       mandatory = compareVersions(pluginVersion, manifest.minimum) < 0;
-      state.status = updateDecision(manifest, pluginVersion, worker.activeCount > 0, policy);
-      state.paused = state.status === 'install' || state.status === 'drain';
+      const decision = updateDecision(manifest, pluginVersion, worker.activeCount > 0, requested ? 'auto' : policy);
+      state.paused = decision === 'install' || decision === 'drain';
+      change(decision);
       if (!state.paused) return;
       await worker.idle();
       signal.throwIfAborted();
-      state.status = 'installing';
-      await runInstaller(release, publicKey, profile);
-      state.status = 'restart_required';
-      log('update_restart_required');
+      change('installing');
+      await (runtime.install ?? runInstaller)(release, publicKey, profile);
+      await activate(signal);
     } catch {
-      state.status = 'failed';
       state.paused = mandatory;
+      change('failed');
       if (!signal.aborted) log('update_failed');
-    } finally { checking = false; }
+    }
+  }
+  function check(signal: AbortSignal, manual = false) {
+    requested ||= manual;
+    operation ??= run(signal).finally(() => { operation = undefined; requested = false; });
+    return operation;
   }
   return { state, check };
 }

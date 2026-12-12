@@ -160,3 +160,10 @@ test('执行器列表区分需升级、可升级、当前版本和更高版本',
   assert.equal(pluginStatus(undefined, policy), '未登记版本');
   assert.equal(pluginStatus('1.20.0'), '');
 });
+
+test('执行器版本列明确区分待重启、更新失败和未上报',async()=>{
+  const { maintenanceText } = await import('../workbench/api.ts');
+  assert.equal(maintenanceText(), '');
+  assert.match(maintenanceText({ update:'restart_required', paused:true, target:'1.31.0', sync:'ok', latency_ms:28 }),/1\.31\.0.*待重启.*28 ms/);
+  assert.match(maintenanceText({ update:'failed',paused:true,sync:'partial' }),/更新失败.*暂停领取/);
+});

@@ -803,6 +803,30 @@ export class TaskService {
       return ready;
     });
   }
+  syncStatus(who: WorkerIdentity, executorId: string, registration: NativeRegistration) {
+    return this.store.read(async repo => {
+      await repo.activeClient(who.clientId);
+      await repo.executor(who, executorId);
+      const definitions = await repo.latestDefinitions();
+      const supported = registration.supported_task_types;
+      const templates = [];
+      for (const id of new Set(supported.map(type => type.id))) {
+        const definition = definitions.find(row => row.id === id && !row.draft);
+        const compatible = !!definition && supported.some(type => type.id === id && type.version === definition.version);
+        let script = 'unavailable';
+        if (definition) {
+          try {
+            const ref = await this.resolveScript(repo, who.clientId, definition, registration);
+            script = ref ? 'available' : 'bundled';
+          } catch (error) {
+            if (!(error instanceof ApiError)) throw error;
+          }
+        }
+        templates.push({ id, version: definition?.version ?? null, compatible, script });
+      }
+      return { templates };
+    });
+  }
   assignedAccounts(who: WorkerIdentity, executorId: string) {
     return this.store.read(async repo => {
       await repo.activeClient(who.clientId);

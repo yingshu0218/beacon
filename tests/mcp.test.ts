@@ -116,3 +116,18 @@ test('服务重启把遗留的直连状态置为离线，保留心跳时间及�
   const res = await app.inject({ method: 'GET', url: '/api/v1/executors', headers: bearer(f.a.admin_token) });
   assert.deepEqual(res.json().executors.map((s: { status: string }) => s.status), ['offline']);
 });
+
+test('原生插件使用实际会话检查中台、同步和上报版本状态',async t=>{
+  const { BeaconMcpClient } = await import('../worker-dsh/native/mcp-client.ts');
+  const { f, endpoint, list } = await setup(t);
+  const client = new BeaconMcpClient(endpoint, async()=>f.worker.token,()=>{}, {
+    plugin_id:'beacon.dsh',protocol_version:1,step_waits:true,max_concurrency:1,account_ids:[],
+    supported_task_types:[{id:'xiaohongshu_leads',version:2,ready:false}],
+  });
+  t.after(()=>client.close());
+  const signal = AbortSignal.timeout(10000);
+  assert.equal((await client.status(signal)).status,'online');
+  assert.equal((await client.syncStatus(signal)).templates[0]?.version,2);
+  await client.presence({browser:'offline',ordinary_running:0,maintenance:{update:'drain',paused:true,sync:'partial'}},signal);
+  assert.equal((await list()).json().executors[0].presence.maintenance.update,'drain');
+});

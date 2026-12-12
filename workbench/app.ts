@@ -1,4 +1,4 @@
-import { restoreXhsAccount, loadTaskCatalog, loadProjects, pluginStatus, approveDevice, publishRelease, loadDeviceManagement, type DeviceManagement, ApiFailure, endSession, loadExecutorOverview, readSession, type Device, type ExecutorOverview, type WebSession } from './api.ts';
+import { maintenanceText, restoreXhsAccount, loadTaskCatalog, loadProjects, pluginStatus, approveDevice, publishRelease, loadDeviceManagement, type DeviceManagement, ApiFailure, endSession, loadExecutorOverview, readSession, type Device, type ExecutorOverview, type WebSession } from './api.ts';
 import { renderAccountDirectory, taskViews } from './tasks.ts';
 import { pluginInstallInstruction } from './plugin-install.ts';
 import { browserStatus, renderOverview } from './overview.ts';
@@ -107,7 +107,8 @@ function executorTable(rows: Device[], connectorVersion: string | null, manageme
   const body = rows.map(row => '<tr><td>' + escapeText(row.name) + '</td><td><span class="badge-soft">' + escapeText(row.kinds.join(' · '))
     + '</span></td><td><span class="ec-st" data-s="' + row.status + '"><i></i>' + (row.status === 'online' ? '在线' : '离线')
     + '</span></td><td>' + escapeText(row.plugin_version ?? '未上报')
-    + '<br>' + escapeText(pluginStatus(row.plugin_version, management)) + '</td><td>' + capabilities(row) + '</td><td>'
+    + '<br>' + escapeText(pluginStatus(row.plugin_version, management))
+    + (row.presence?.maintenance ? '<br>' + escapeText(maintenanceText(row.presence.maintenance)) : '') + '</td><td>' + capabilities(row) + '</td><td>'
     + (row.protocol_version ? row.max_concurrency ?? '不设限' : '1') + '</td><td class="mono">'
     + escapeText(time(row.last_heartbeat_at)) + '</td><td class="mono">' + escapeText(row.id) + '</td></tr>').join('');
   return '<section class="page">' + heading('执行器', '中台连接器版本 · ' + (connectorVersion ? 'v' + connectorVersion : '暂不可用'))

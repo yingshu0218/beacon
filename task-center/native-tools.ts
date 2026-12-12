@@ -2,7 +2,7 @@ import { writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Ajv } from 'ajv';
 import type { WorkerIdentity } from './config.ts';
-import { ApiError, id, invalid, stepStatuses, observedActionIds, observedActionStates, type ClaimMode, type Completion, type NativeAvailability, type NativePresence,
+import { ApiError, id, invalid, updateStates, stepStatuses, observedActionIds, observedActionStates, type ClaimMode, type Completion, type NativeAvailability, type NativePresence,
   type NativeRegistration, type StepUpdate } from './model.ts';
 import type { TaskService } from './service.ts';
 import type { PostingProgress } from './native-observation.d.ts';
@@ -20,6 +20,7 @@ const accounts = { type: 'array', uniqueItems: true, items: { type: 'string', pa
 const object = (properties: Record<string, unknown>, required = Object.keys(properties)) =>
   ({ type: 'object' as const, properties, required, additionalProperties: false });
 const descriptions = {
+  beacon_sync_status: '核对本机已登记的模板与当前脚本兼容性，不返回脚本正文。',
   beacon_account_list: '列出分配给本机的小红书账号。',
   beacon_register: '登记本机 Beacon 插件版本及支持的任务能力。',
   beacon_presence: '上报浏览器和普通 DSH 会话的状态汇总。',
@@ -61,6 +62,7 @@ function validPosting({ phase, state, job, decision }: PostingProgress) {
     && (decision === undefined || (posted && (job.total === undefined || (decision === 'done') === (job.position === job.total))));
 }
 const schemas = {
+  beacon_sync_status: object({}),
   beacon_account_list: object({}),
   beacon_register: { ...object({ plugin_version: { type: 'string', pattern: '^[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?$', maxLength: 80 },
     supported_task_types: { type: 'array', maxItems: 100, items: object({ id: { type: 'string', pattern: '^[a-zA-Z0-9_-]+$', maxLength: 200 },
@@ -78,6 +80,12 @@ const schemas = {
       max_concurrency: ['protocol_version'], account_ids: ['protocol_version'], step_waits: ['protocol_version'] } },
   beacon_presence: object({ browser: { enum: ['ready', 'offline', 'unconfigured'] },
     ordinary_running: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+    maintenance: object({
+      update: { enum: updateStates }, paused: { type: 'boolean' },
+      target: { type: 'string', pattern: '^[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}$' },
+      sync: { enum: ['unknown', 'syncing', 'ok', 'partial', 'failed'] },
+      latency_ms: { type: 'integer', minimum: 0, maximum: 600000 },
+    }, ['update', 'paused', 'sync']),
     observed_session: object({ title: { type: 'string', minLength: 1, maxLength: 120 }, status: { enum: ['running', 'idle'] }, historical_steps: { const: true },
       steps: { type: 'array', maxItems: 20, items: object({ summary: { type: 'string', minLength: 1, maxLength: 140 },
         status: { enum: ['pending', 'in_progress', 'completed'] } }) },
@@ -130,6 +138,10 @@ export async function callNativeTool(service: TaskService, artifactDir: string, 
       const reply = await service.registerNative(who, executor, registration);
       session.nativeRegistration = registration;
       return toolValue(reply);
+    }
+    if (name === 'beacon_sync_status') {
+      if (!session.nativeRegistration) throw invalid('请先登记本机能力');
+      return toolValue(await service.syncStatus(who, executor, session.nativeRegistration));
     }
     if (name === 'beacon_account_list') return toolValue(await service.assignedAccounts(who, executor));
     if (name === 'beacon_content_list') {

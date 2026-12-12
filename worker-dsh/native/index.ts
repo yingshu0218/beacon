@@ -1,5 +1,6 @@
 import { createXiaohongshuModule } from './xiaohongshu.ts';
-import { updateCheck } from './update-check.ts';
+import { connectionProbe } from './maintenance.ts';
+import { updateCheck, reloadHost, type HotReload } from './update-check.ts';
 import { scriptApiVersion } from './script-delivery.ts';
 import { deviceEnrollment } from './enrollment.ts';
 import { randomUUID } from 'node:crypto';
@@ -8,7 +9,7 @@ import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Completion, NativePresence } from '../../task-center/model.ts';
+import type { Completion, NativePresence, Maintenance } from '../../task-center/model.ts';
 import type { ObservedActionRun, PostingProgress } from '../../task-center/native-observation.d.ts';
 import { assertRunnableCommand, EgoBrowser, resolveEgoCommand } from './ego.ts';
 import { defaultLiepinEntry, liepinEntry } from './liepin.ts';
@@ -75,6 +76,7 @@ interface DshHost {
   get(key: 'sessionProjections'): SessionProjections | undefined;
   get(key: 'sessions'): { get(sessionId: string): ObservedSession | undefined } | undefined;
   get(key: 'jobs'): { list(sessionId: string): { owner?: string; status: string }[] } | undefined;
+  get(key: 'hmr'): HotReload | undefined;
   get(key: 'commands'): CommandHost | undefined;
   effect(run: () => (() => Promise<void>), label: string): void;
 }
@@ -404,22 +406,77 @@ export function apply(ctx: DshHost, config: Config) {
       return view.ego;
     }
   };
-  void refreshEnvironment();
 
   /* 运营数据同步：启动时拉一次，之后每次领取任务前刷新，
    * 让执行器跑的永远是最新下发版本。失败只记日志，不阻塞领取。 */
   const contentDirectory = config.contentDirectory ?? join(stateDirectory, 'content');
   const contentCenter: ContentCenter = center;
-  const refreshContent = async () => {
+  const fetchContent = async () => {
     const result = await syncContent({ directory: contentDirectory, center: contentCenter,
       signal: AbortSignal.timeout(15_000) });
     if (result.fetched.length) log('content_synced', { fetched: result.fetched.join(',') });
     if (result.failed.length) log('content_sync_failed', { names: result.failed.map(row => row.name).join(',') });
     return result;
   };
-  void refreshContent().catch(() => { /* 首次失败不影响启动，领取前会再试 */ });
+  let fetching: ReturnType<typeof fetchContent> | undefined;
+  const refreshContent = () => fetching ??= fetchContent().finally(() => { fetching = undefined; });
 
-  const updates = updateCheck(endpoint, resolveToken, worker, config.updateProfile, config.updatePolicy ?? 'auto');
+
+  const lifetime = new AbortController();
+  const probe = connectionProbe(signal => center.status(signal));
+  let publish = () => {};
+  const updates = updateCheck(endpoint, resolveToken, worker, config.updateProfile, config.updatePolicy ?? 'auto', {
+    reload: () => reloadHost(ctx.get('hmr')),
+    changed: () => publish(),
+  });
+  const sync: { status: Maintenance['sync']; at?: string; templates?: Awaited<ReturnType<typeof center.syncStatus>>['templates'];
+    fetched?: number; missing?: number } = { status: 'unknown' };
+  let syncing: Promise<void> | undefined;
+  async function synchronize() {
+    sync.status = 'syncing';
+    sync.templates = undefined;
+    sync.fetched = sync.missing = undefined;
+    try {
+      const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(25000)]);
+      await refreshAccounts(signal);
+      const next = modules.supported(readyContext, only);
+      await center.refreshCapabilities(next, signal);
+      supported = next;
+      reportedIds = JSON.stringify(accountIds);
+      const [catalog, content] = await Promise.all([center.syncStatus(signal), refreshContent()]);
+      sync.templates = catalog.templates;
+      sync.fetched = content.fetched.length;
+      sync.missing = content.missing.length;
+      sync.status = content.failed.length || catalog.templates.some(row => !row.compatible || row.script === 'unavailable')
+        ? 'partial' : 'ok';
+      await refreshLedgers();
+    } catch { sync.status = 'failed'; }
+    finally { sync.at = new Date().toISOString(); publish(); }
+  }
+  function syncNow() {
+    return syncing ??= synchronize().finally(() => { syncing = undefined; });
+  }
+  function maintenance() {
+    return { connection: probe.snapshot(), version: pluginVersion, update: { ...updates.state }, sync: { ...sync } };
+  }
+  async function maintain(action: 'check' | 'sync' | 'update') {
+    await probe.check(AbortSignal.any([lifetime.signal, AbortSignal.timeout(13000)]));
+    if (action !== 'check' && probe.snapshot().status === 'online') {
+      await syncNow();
+      if (action === 'update') {
+        // A busy device drains in the background. Keep the command channel responsive.
+        const done = updates.check(lifetime.signal, true);
+        await Promise.race([done, new Promise<void>(resolve => setTimeout(resolve, 1200))]);
+      }
+    } else if (action !== 'check') {
+      sync.status = 'failed';
+      sync.at = new Date().toISOString();
+      sync.fetched = sync.missing = undefined;
+      sync.templates = undefined;
+    }
+    publish();
+    return maintenance();
+  }
   // Read by the local panel; the queue loop refreshes the browser state.
   const view: {
     browser: NativePresence['browser'];
@@ -434,11 +491,11 @@ export function apply(ctx: DshHost, config: Config) {
     ledgers: [],
     content: [] as Awaited<ReturnType<typeof readContentIndex>>,
   };
-  // The panel is a read-only status board: what this device registered, and the
-  // tasks the center handed it. Nothing here claims or steers execution.
+  void refreshEnvironment();
+  // Only the local panel gets local paths and binding details.
   const panelState = () => ({
     plugin: { id: 'beacon.dsh', version: pluginVersion, endpoint: endpoint.hostname },
-    update: updates.state,
+    ...maintenance(),
     browser: view.browser,
     /* 本机环境：ego 装没装、什么版本；profile 探测结果与数量。
      * 首次打开面板时可能还没探测过，返回 cached:false，前端会触发一次 rescan。 */
@@ -494,6 +551,16 @@ export function apply(ctx: DshHost, config: Config) {
     history: worker.history(),
   });
   registerTaskReportSkill(ctx.skills);
+  ctx.tools.register({ name: 'beacon_maintenance', output: textOutput, timeoutMs: 90000,
+    description: '检查 Beacon 中台连接和插件运行状态。check 只测试连接，sync 立即同步账号、运营资料及模板脚本状态，update 检测并同步后立即更新插件。仅在用户明确要求更新时使用 update，等待任务结束后安装，按返回状态说明是否需要重启。',
+    parameters: { type: 'object', additionalProperties: false, required: ['action'],
+      properties: { action: { type: 'string', enum: ['check', 'sync', 'update'] } } },
+    async execute(args) {
+      const action = (args as { action?: string } | undefined)?.action;
+      if (action !== 'check' && action !== 'sync' && action !== 'update') return '请选择 check、sync 或 update。';
+      return JSON.stringify(await maintain(action));
+    },
+  });
   ctx.tools.register({ name: 'beacon_claim_next', parameters: {}, output: textOutput, timeoutMs: 60_000,
     description: '用户明确说「领取 Beacon 下一单」时调用一次。返回任务编号，或提示设备忙、浏览器离线或无单。任务在专用会话执行。',
     async execute() {
@@ -518,6 +585,10 @@ export function apply(ctx: DshHost, config: Config) {
       async handler({ rawInput }) {
         try {
           const request = JSON.parse((rawInput ?? '').trim() || '{}') as { op?: string };
+          if (request.op === 'check' || request.op === 'sync' || request.op === 'update') {
+            await maintain(request.op);
+            return { kind: 'success' as const, text: JSON.stringify(panelState()) };
+          }
           if (request.op === 'get_state') return { kind: 'success' as const, text: JSON.stringify(panelState()) };
           if (request.op === 'refresh_accounts') {
             await refreshAccounts(AbortSignal.timeout(12000));
@@ -618,7 +689,6 @@ export function apply(ctx: DshHost, config: Config) {
   }, 'Beacon local panel command');
   }
   ctx.effect(() => {
-    const lifetime = new AbortController();
     let draining = false, again = false, reporting = false;
     let browserState: NativePresence['browser'] = 'offline';
     let probedAt = 0, publishedAt = 0;
@@ -705,9 +775,16 @@ export function apply(ctx: DshHost, config: Config) {
       finally { reporting = false; }
     }
     async function sendPresence(presence: NativePresence) {
+      const { status: update, paused, target } = updates.state;
+      const latency_ms = probe.snapshot().latency_ms;
+      presence.maintenance = { update, paused, sync: sync.status, ...(target ? { target } : {}),
+        ...(latency_ms !== undefined ? { latency_ms } : {}) };
       const snapshot = JSON.stringify(presence);
       if (snapshot === lastPresence && Date.now() - publishedAt < 9_000) return;
-      await center.presence(presence, lifetime.signal);
+      try {
+        await center.presence(presence, lifetime.signal);
+        probe.heartbeat();
+      } catch (error) { probe.failed(error); throw error; }
       lastPresence = snapshot;
       publishedAt = Date.now();
     }
@@ -719,12 +796,16 @@ export function apply(ctx: DshHost, config: Config) {
       unregisterPosting = ctx.tools.register(definition, options);
     }
     wake = () => { if (draining) again = true; else void drain(); };
+    publish = () => { if (!lifetime.signal.aborted) void publishPresence(); };
     const updateTimer = setInterval(() => void updates.check(lifetime.signal), 300_000);
     updateTimer.unref();
     const timer = setInterval(wake, 10_000);
     const statusTimer = setInterval(() => { void publishPresence(); }, watch?.actionTrace || watch?.postingProgress || journal ? 2_000 : 10_000);
     timer.unref();
     statusTimer.unref();
+    void probe.check(lifetime.signal).then(() => {
+      if (!lifetime.signal.aborted && probe.snapshot().status === 'online' && !updates.state.paused) void syncNow();
+    });
     void updates.check(lifetime.signal).then(() => wake());
     void publishPresence();
     return async () => {

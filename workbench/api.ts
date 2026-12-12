@@ -12,7 +12,7 @@ export interface Device {
   protocol_version?: number;
   step_waits?: true;
   account_ids?: string[];
-  presence?: { browser: 'ready' | 'offline' | 'unconfigured'; ordinary_running: number; reported_at: string;
+  presence?: { maintenance?: MaintenanceReport; browser: 'ready' | 'offline' | 'unconfigured'; ordinary_running: number; reported_at: string;
     observed_session?: NativeObservation;
   };
   active_executions?: { id: string; project_id: string | null; project_name: string | null; task_name: string; template_name: string; role_name: string | null;
@@ -253,6 +253,22 @@ export interface DeviceManagement {
   devices: { id: string; name: string; platform: string; created_at: string }[];
   target?: string;
   minimum?: string;
+}
+
+const updateLabels = {
+  disabled: '未配置验签', checking: '检查中', unpublished: '暂无发布', current: '运行最新版', newer: '本机版本较新',
+  available: '可更新', drain: '等待任务完成', install: '准备安装', installing: '安装中', reloading: '正在重新加载',
+  restart_required: '已安装，待重启', failed: '更新失败',
+};
+const syncLabels = { unknown: '', syncing: '同步中', ok: '已同步', partial: '部分未同步', failed: '同步失败' };
+interface MaintenanceReport {
+  update: keyof typeof updateLabels; sync: keyof typeof syncLabels; paused: boolean; target?: string; latency_ms?: number;
+}
+export function maintenanceText(report?: MaintenanceReport) {
+  if (!report) return '';
+  return [report.target && report.update !== 'current' ? '目标 v' + report.target : '', updateLabels[report.update],
+    report.paused ? '暂停领取' : '', syncLabels[report.sync], report.latency_ms === undefined ? '' : report.latency_ms + ' ms']
+    .filter(Boolean).join(' · ');
 }
 
 export function pluginStatus(version?: string, policy?: DeviceManagement) {

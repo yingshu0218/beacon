@@ -731,6 +731,37 @@ window.__ModuleLoader__.load({
       }, [ctx]);
 
       const data = state || {};
+      const connection = data.connection || {};
+      const update = data.update || {};
+      const sync = data.sync || {};
+      const [now, setNow] = React.useState(Date.now);
+      const working = ["install", "installing", "reloading", "drain", "checking"].includes(update.status);
+      React.useEffect(() => {
+        if (!connection.last_success || connection.status !== "online") return;
+        const remaining = Date.parse(connection.last_success) + 90000 - Date.now();
+        const timer = setTimeout(() => {
+          setNow(Date.now());
+          if (!document.hidden) void load();
+        }, Math.max(0, remaining));
+        return () => clearTimeout(timer);
+      }, [connection.last_success, connection.status, load]);
+      React.useEffect(() => {
+        if (busy || (!working && sync.status !== "syncing")) return;
+        const timer = setTimeout(load, update.status === "drain" ? 15000 : 3500);
+        return () => clearTimeout(timer);
+      }, [busy, working, update.status, sync.status, load]);
+      const connectionState = connection.status === "online" && Math.max(now, Date.now()) - Date.parse(connection.last_success) >= 90000
+        ? "stale" : connection.status;
+      const connected = connectionState === "online";
+      const connText = ({ online: "已连接", offline: "连接失败", unauthorized: "认证失败", stale: "等待重新检测" })[connectionState] || "尚未检测";
+      const updateText = ({ disabled: "未配置验签公钥", checking: "检查中", unpublished: "中台暂无发布", current: "已是最新版",
+        newer: "运行版本高于发布版本", available: "有新版本", drain: "等待任务完成", install: "准备安装", installing: "安装中",
+        reloading: "尝试热重载", restart_required: "已安装，待重启", failed: "更新失败" })[update.status] || "尚未检查";
+      const syncText = ({ syncing: "同步中", partial: "部分未同步", ok: "已同步", failed: "同步失败" })[sync.status] || "尚未同步";
+      const templates = sync.templates || [];
+      const problems = templates.filter(row => !row.compatible || row.script === "unavailable");
+      const actionButton = (title, op, disabled) => h("button", { style: S.button, disabled: busy || disabled,
+        onClick: () => rerun({ op }) }, title);
       const tasks = Array.isArray(data.tasks) ? data.tasks : [];
       const active = Array.isArray(data.active) ? data.active : [];
       const history = Array.isArray(data.history) ? data.history.slice().reverse() : [];
@@ -762,10 +793,25 @@ window.__ModuleLoader__.load({
             data.plugin ? h("span", { style: S.versionChip }, "v" + data.plugin.version) : null),
           h("span", { style: S.grow }),
           h("span", { style: S.conn },
-            h("span", { style: { ...S.dot, background: data.ready ? S.ok.color : S.warn.color } }),
+            h("span", { style: { ...S.dot, background: connected ? S.ok.color : S.warn.color } }),
+            h("span", null, connText),
             h("span", { style: S.endpoint }, data.plugin ? String(data.plugin.endpoint) : "—")),
           h("button", { style: S.button, onClick: load, disabled: busy }, t("refresh"))),
 
+        h("div", { style: S.section },
+          h("div", { style: { ...S.sectionHead, flexWrap: "wrap" } },
+            h("h2", { style: S.sectionTitle }, "中台连接与更新"),
+            h("span", { style: S.grow }),
+            actionButton("测试连接", "check", false), actionButton("立即同步", "sync", working),
+            actionButton(update.status === "restart_required" ? "重试热重载" : "一键更新", "update", working)),
+          h(KV, { label: "最近确认", value: clock(connection.last_success) + (connected && connection.latency_ms != null
+            ? " · 检测往返 " + connection.latency_ms + " ms" : "") }),
+          h(KV, { label: "插件版本", value: "运行 " + (data.version || "—") + " · 中台 " + (update.target || "—") + " · " + updateText }),
+          h(KV, { label: "同步状态", value: syncText + (sync.at ? " · " + clock(sync.at) : "") }),
+          sync.templates ? h(KV, { label: "模板与脚本", value: (templates.length - problems.length) + " / " + templates.length
+            + " 可用 · 执行脚本在领取时加载" }) : null,
+          problems.length ? h("p", { style: S.note }, problems.map(r => r.id + (r.version == null ? " 中台未启用" : r.compatible ? " 缺少可用脚本" : " 模板版本不匹配")).join("，")) : null,
+          update.paused ? h("p", { style: S.note }, "已暂停领取新任务，运行中的任务继续执行。") : null),
         h("div", { style: S.stats },
           h(Stat, { first: true, label: t("browser"), value: browserText(t, data.browser) }),
           h(Stat, { label: t("accounts"), value: accounts.length ? String(accounts.length) : "—" }),

@@ -205,3 +205,10 @@ multipart 表单包含 `executor_id`、`claim_id`、`kind`、`file`。响应为 
 - DSH 通过当前领取读取一次已绑定的脚本，按账号分开台账，按领取分开浏览器空间。按登录检查、搜索、读取笔记、读取评论、回复处理和收尾顺序回写，循环处理过程中只累计已确认的回复。无目标时如实标注跳过。插件仅允许选择当前项目的关键词及话术，本机未显式开启发送时仅预演。登录失效、风控和发送未确认转人工，禁止自动重发。
 - 原生插件的 beacon_account_list 只返回当前客户分配给该执行器的小红书账号 ID、别名和状态。DSH 面板从这里选择待绑定账号，绑定后刷新登记。
 - 管理员在对应设备重新登录后，可通过 PATCH /api/v1/accounts/{id} 提交 status 为 active，恢复本客户已登录失效的小红书账号。重复请求返回当前账号，禁止恢复已停用账号。
+
+### DSH 连接检测、同步与更新
+
+- 面板和普通会话工具 beacon_maintenance 提供 check、sync、update。check 调用当前原生 MCP 会话的 beacon_status，校验设备身份及 online 回执，记录实际往返耗时、上次成功通信时间和最近检测结果。90 秒未确认即标为待检查。浏览器和任务能力与中台连接分别显示。
+- sync 重新登记本机能力，刷新分配的账号、运营资料，调用原生 beacon_sync_status 核对本机已登记的模板及脚本可用性。只返回本客户本执行器相关的当前模板版本及脚本是否可用，不提供历史版本或脚本正文。资料、模板和脚本依旧按各自的建单与领取规则生效，不更换运行中的内容。
+- update 执行检测和同步，立即检查签名发布。仅显式手动更新可覆盖普通手动策略。自动策略在启动和每五分钟检查。并发请求合并，升级前暂停领取，等待进行中的领取和任务完成，验签安装，安装失败尝试恢复旧包。使用宿主提供的 HMR 接口尝试加载；缺少接口、宿主要求重启或旧实例仍在运行时提示重启，不强制退出 DSH。仅新版重新登记才能确认运行版本变化。
+- beacon_presence 可附带 maintenance，含 update（disabled、checking、unpublished、current、newer、available、drain、install、installing、reloading、restart_required、failed）、paused、可选 target（正式版本号）、sync（unknown、syncing、ok、partial、failed）和可选 latency_ms。工作台执行器页按原会话有效期显示。禁止包含令牌、本机路径、Profile 和原始错误。

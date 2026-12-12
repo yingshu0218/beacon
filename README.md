@@ -53,13 +53,13 @@ installer=$(curl -fsS https://test.fpigeon.fun/downloads/beacon-dsh/install.sh) 
 ```sh
 npm run dsh:build
 '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh' \
-  plugin --profile desktop add "$PWD/worker-dsh/dist/beacon-dsh-plugin-1.30.0.tgz"
+  plugin --profile desktop add "$PWD/worker-dsh/dist/beacon-dsh-plugin-1.31.0.tgz"
 ```
 
 Windows 上安装 Windows 版 Ego Browser，并使用当前 DSH 安装提供的 `dsh` 命令。可使用从源码构建并复制到 Windows 的安装包，也可在本机运行 `npm run dsh:build` 后安装。以下 PowerShell 命令从仓库根目录运行，`desktop` 换为实际使用的 Profile。
 
 ```powershell
-$beaconBundle = (Resolve-Path .\worker-dsh\dist\beacon-dsh-plugin-1.30.0.tgz).Path
+$beaconBundle = (Resolve-Path .\worker-dsh\dist\beacon-dsh-plugin-1.31.0.tgz).Path
 dsh plugin --profile desktop add $beaconBundle
 ```
 
@@ -98,6 +98,12 @@ dsh plugin --profile desktop add $beaconBundle
 
 续接由中台决定：只有领取带 `resume_session_id` 时才续接，插件会在续接后把会话标题改成当前任务 ID。`sessionPolicy: fresh` 是本机排障开关：带续接的单不再尝试原会话，直接以 `SESSION_REJECTED` 转人工，等在工作台改用新会话重新派发——中台首轮只接受原会话，插件不能私自换一个。
 
+### 插件连接与维护
+
+从 Beacon 1.31.0 开始，DSH 面板提供「测试连接」「立即同步」「一键更新」。普通会话可直接说「检查 Beacon 中台连接，立即同步并更新到最新版本」，使用 beacon_maintenance 工具。check 通过现有 MCP 连接查询设备在线回执。sync 刷新账号、模板兼容性、脚本可用性和运营资料。执行脚本仍在领取时加载，运行中的任务继续使用原脚本。update 先检测并同步，再从中台检查签名发布。旧插件需要先加载一次 1.31.0 才有这些入口。
+
+插件安装时暂停领取，待已有任务完成后更新。仅安装成功且宿主支持时尝试热重载。出现「已安装，待重启」可重试热重载，仍待重启时请重启 DSH。工作台执行器页分别展示运行版本、插件维护状态和中台目标版本。连接绿灯依据中台回执，浏览器状态独立显示。
+
 ### 设备审批和签名更新
 
 新安装包的默认服务为 `https://test.fpigeon.fun/api/v1/mcp`。自建服务需在 DSH Profile 的 Beacon 配置指定自己的 `endpoint` 和 `autoEnroll: true`。中台环境变量 `BEACON_ENROLLMENT_CLIENT_ID` 指向接收申请的一个已配置工作台，未设置时申请入口关闭。已有环境凭据优先。管理员在「执行器」核对机器名称和系统后批准。Windows 使用当前用户的服务专属环境变量复用设备身份。Mac 新申请暂只在当前进程保留，长期使用请沿用已有的设备令牌配置。
@@ -106,10 +112,10 @@ dsh plugin --profile desktop add $beaconBundle
 
 ```sh
 npm run dsh:build
-node worker-dsh/sign-package.ts https://example.org/downloads/beacon-dsh-plugin-1.30.0.tgz 1.22.0
+node worker-dsh/sign-package.ts https://example.org/downloads/beacon-dsh-plugin-1.31.0.tgz 1.22.0
 ```
 
-替换示例网址和最低兼容版本。将同一份 tgz 放到可直接下载的 HTTPS 地址，再到工作台「执行器」上传生成的 `.tgz.json`。设备每五分钟检查一次，空闲时安装，安装失败会尝试重新安装原包。请保留原始 tgz 和 DSH Profile 中的本地文件依赖。安装完成后按插件提示重启 DSH，在工作台确认设备回报的版本。Windows 默认调用 `dsh.exe`，可通过 `BEACON_DSH_CLI` 提供 CLI 可执行文件的绝对路径。配置 `updatePolicy: manual` 可跳过普通自动升级，低于最低版本的设备仍须更新。
+替换示例网址和最低兼容版本。将同一份 tgz 放到可直接下载的 HTTPS 地址，再到工作台「执行器」上传生成的 `.tgz.json`。设备每五分钟检查一次，空闲时安装，安装失败会尝试重新安装原包。请保留原始 tgz 和 DSH Profile 中的本地文件依赖。安装完成后尝试由 DSH 热重载。如宿主要求重启，请按面板提示重启 DSH。以工作台执行器重新登记的版本为准。Windows 默认调用 `dsh.exe`，可通过 `BEACON_DSH_CLI` 提供 CLI 可执行文件的绝对路径。配置 `updatePolicy: manual` 可跳过普通自动升级，低于最低版本的设备仍须更新。
 
 ### 中台发布执行脚本
 
