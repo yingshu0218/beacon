@@ -62,6 +62,9 @@ export function isContentName(value: unknown): value is ContentName {
   return typeof value === 'string' && (contentNames as readonly string[]).includes(value);
 }
 
+function projectView({ materials, ...project }: ProjectRow) {
+  return materials ? { ...project, materials: JSON.parse(materials) } : project;
+}
 const scriptName = /^[a-z][a-z0-9-]{0,63}$/;
 const scriptEntry = /^[A-Za-z0-9._-]+\.js$/;
 const scriptLimit = 1024 * 1024;
@@ -301,7 +304,12 @@ export class TaskService {
       if (!account) throw missing('账号');
       if (account.site_id !== type.site_id) throw invalid('账号与任务站点不匹配');
     }
-    const params = legacy ? this.createParams(client, type, legacy) : this.goalParams(type, assigned?.goal);
+    const baseParams = legacy ? this.createParams(client, type, legacy) : this.goalParams(type, assigned?.goal);
+    let params = baseParams;
+    if (type.id === 'xiaohongshu_leads') {
+      if (!project?.materials) throw invalid('请先选择已配置关键词、参考文件和话术库的项目');
+      params = { ...baseParams as object, objective: project.objective, materials: JSON.parse(project.materials) };
+    }
     if (!this.store.validators.get(type).input(params)) throw invalid('params 不符合任务输入结构');
     const base = assigned?.planned_at ? canonicalUtc(assigned.planned_at, '计划时间不合法') : null;
     const jitter = assigned?.start_jitter_seconds;
@@ -394,8 +402,47 @@ export class TaskService {
       || run.executor_id !== target || !run.session_id) throw invalid('只能续接同一项目、账号及设备的历史会话');
     return run.session_id;
   }
-  private async projectFields(repo: Repository, client: string, site: string, input: Partial<ProjectFields>) {
-    const fields: Partial<ProjectFields> = {};
+  restoreAccount(client: string, id: string) {
+    return this.store.write(async repo => {
+      await repo.activeClient(client);
+      const account = await repo.account(client, id);
+      if (!account || account.site_id !== 'xiaohongshu') throw missing('账号');
+      if (account.status === 'disabled') throw conflict('账号已停用');
+      if (account.status === 'login_expired') await repo.restoreAccount(client, id, this.clock().toISOString());
+      return { account: { ...account, status: 'active' } };
+    });
+  }
+  registerAccount(client: string, input: { site_id: 'xiaohongshu'; label: string; executor_id: string }) {
+    return this.store.write(async repo => {
+      await repo.activeClient(client);
+      const label = input.label.trim();
+      if (!label) throw invalid('请填写账号别名');
+      const target = (await this.boundExecutors(repo, client)).find(row => row.id === input.executor_id && row.kinds.includes('dsh'));
+      if (!target) throw missing('执行器');
+      const prior = (await repo.accounts(client)).find(a =>
+        a.site_id === input.site_id && a.executor_id === target.id && a.label === label);
+      if (prior) return { created: false, account: prior };
+      const account = { ...input, label, id: id('acc'), client_id: client, status: 'active' as const };
+      await repo.insertAccount(account, this.clock().toISOString());
+      return { created: true, account };
+    });
+  }
+  private async projectFields(repo: Repository, client: string, type: Definition, input: Partial<ProjectFields>) {
+    const fields: Partial<ProjectRow> = {};
+    if (input.materials !== undefined) {
+      if (type.id !== 'xiaohongshu_leads') throw invalid('只有小红书评论项目可配置资料');
+      fields.materials = null;
+      if (input.materials) {
+        const { keywords, references, talk_tracks } = input.materials;
+        const clean = (s: string) => s.trim();
+        if ([...keywords, ...talk_tracks].some(s => !clean(s)) || references.some(f =>
+          !clean(f.text) || /[\\/\x00-\x1f]/.test(f.name) || !/\.(txt|md|csv|json)$/i.test(f.name) || f.text.includes('\0'))) {
+          throw invalid('资料不能为空，参考文件仅支持纯文本、Markdown、CSV 或 JSON');
+        }
+        fields.materials = JSON.stringify({ keywords: keywords.map(clean), references, talk_tracks: talk_tracks.map(clean) });
+        if (Buffer.byteLength(fields.materials) > 32768) throw invalid('项目资料总计不能超过 32 KiB');
+      }
+    }
     for (const key of ['name', 'objective'] as const) {
       if (input[key] === undefined) continue;
       const value = input[key].trim();
@@ -406,7 +453,7 @@ export class TaskService {
       if (input.account_id) {
         const account = await repo.account(client, input.account_id);
         if (!account) throw missing('账号');
-        if (account.site_id !== site) throw invalid('账号与任务站点不匹配');
+        if (account.site_id !== type.site_id) throw invalid('账号与任务站点不匹配');
       }
       fields.account_id = input.account_id;
     }
@@ -422,29 +469,29 @@ export class TaskService {
   project(client: string, id: string) {
     return this.store.read(async repo => {
       await repo.activeClient(client);
-      return { project: await repo.project(client, id) };
+      return { project: projectView(await repo.project(client, id)) };
     });
   }
   saveProject(client: string, input: ProjectCreate) {
     return this.store.write(async repo => {
       await repo.activeClient(client);
       const replay = await repo.projectKey(client, input.idempotency_key);
-      if (replay) return { created: false, project: await repo.project(client, replay.project_id) };
+      if (replay) return { created: false, project: projectView(await repo.project(client, replay.project_id)) };
       const definition = await repo.definition(input.task_type_id);
       const existing = input.source_key ? await repo.projectSource(client, definition.id, input.source_key) : undefined;
-      const fields = await this.projectFields(repo, client, definition.site_id, input);
+      const fields = await this.projectFields(repo, client, definition, input);
       const updated_at = this.clock().toISOString();
       if (existing) {
         await repo.updateProject(client, existing.id, { ...fields, updated_at });
         await repo.saveProjectKey(client, input.idempotency_key, existing.id, updated_at);
-        return { created: false, project: await repo.project(client, existing.id) };
+        return { created: false, project: projectView(await repo.project(client, existing.id)) };
       }
       const project: ProjectRow = { id: id('prj'), client_id: client, task_type_id: definition.id, name: fields.name!,
-        objective: fields.objective!, account_id: fields.account_id ?? null, allow_parallel: fields.allow_parallel ?? true,
+        materials: fields.materials ?? null, objective: fields.objective!, account_id: fields.account_id ?? null, allow_parallel: fields.allow_parallel ?? true,
         source_key: input.source_key ?? null, updated_at, created_at: updated_at };
       await repo.insertProject(project);
       await repo.saveProjectKey(client, input.idempotency_key, project.id, updated_at);
-      return { created: true, project };
+      return { created: true, project: projectView(project) };
     });
   }
   editProject(client: string, projectId: string, input: Partial<ProjectFields>) {
@@ -452,9 +499,9 @@ export class TaskService {
       await repo.activeClient(client);
       const previous = await repo.project(client, projectId);
       const type = await repo.definition(previous.task_type_id);
-      const fields = await this.projectFields(repo, client, type.site_id, input);
+      const fields = await this.projectFields(repo, client, type, input);
       await repo.updateProject(client, projectId, { ...fields, updated_at: this.clock().toISOString() });
-      return { project: await repo.project(client, projectId) };
+      return { project: projectView(await repo.project(client, projectId)) };
     });
   }
   private goalParams(type: Definition, goal?: ExecutionGoal) {
@@ -487,7 +534,7 @@ export class TaskService {
         workflow, executor_configured, executor_kind, completion_unit, goal, draft }) => ({ id, version, name: overrides.get(id) ?? name ?? id, site_id, default_params,
           instructions, workflow, executor_configured, executor_kind, completion_unit, goal, draft }));
       const configured = this.config.clients.find(c => c.id === client)?.accounts ?? [];
-      const accounts = (await repo.accounts(client)).filter(a => configured.some(row => row.id === a.id))
+      const accounts = (await repo.accounts(client)).filter(a => a.site_id === 'xiaohongshu' || configured.some(row => row.id === a.id))
         .map(({ id, label, site_id, status, executor_id }) => ({ id, label, site_id, status, executor_id }));
       return { task_types, accounts };
     });
@@ -697,6 +744,7 @@ export class TaskService {
   private async resolveScript(repo: Repository, client: string, type: Pick<Definition, 'id' | 'version'>,
     target: Pick<NativeRegistration, 'script_api' | 'platform'>, running?: Map<string, number>): Promise<ScriptRef | undefined> {
     const binding = await repo.taskTypeScript(client, type.id, type.version);
+    if (!binding && type.id === 'xiaohongshu_leads') throw invalid('小红书模板尚未绑定脚本');
     if (!binding) return undefined;
     if (target.script_api !== scriptApi) throw invalid('执行器不支持中台脚本');
     if (binding.api_version !== target.script_api) throw invalid('执行器与绑定的脚本接口版本不兼容');
@@ -753,6 +801,15 @@ export class TaskService {
         if (await this.scriptAvailable(repo, client, type, row)) ready.push({ id: row.id, name: row.name });
       }
       return ready;
+    });
+  }
+  assignedAccounts(who: WorkerIdentity, executorId: string) {
+    return this.store.read(async repo => {
+      await repo.activeClient(who.clientId);
+      await repo.executor(who, executorId);
+      return { accounts: (await repo.accounts(who.clientId))
+        .filter(row => row.executor_id === executorId && row.site_id === 'xiaohongshu')
+        .map(({ id, label, status }) => ({ id, label, status })) };
     });
   }
   registerNative(who: WorkerIdentity, executorId: string, registration: NativeRegistration) {

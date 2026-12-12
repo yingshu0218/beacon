@@ -4,7 +4,13 @@ const name = { type: 'string', minLength: 1, maxLength: 120 };
 const text = { type: 'string', minLength: 1, maxLength: 200 };
 const object = (properties: Record<string, unknown>, required = Object.keys(properties)) =>
   ({ type: 'object' as const, properties, required, additionalProperties: false });
+const list = (items: object, maxItems: number) => ({ type: 'array', minItems: 1, maxItems, items });
 export const projectFields = {
+  materials: { anyOf: [{ type: 'null' }, object({
+    keywords: list(name, 50),
+    references: list(object({ name, text: { type: 'string', minLength: 1, maxLength: 32768 } }), 8),
+    talk_tracks: list({ type: 'string', minLength: 1, maxLength: 500 }, 100),
+  })] },
   name, objective: { type: 'string', minLength: 1, maxLength: 1000 },
   account_id: { anyOf: [text, { type: 'null' }] }, allow_parallel: { type: 'boolean' },
 };

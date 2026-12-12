@@ -198,3 +198,10 @@ multipart 表单包含 `executor_id`、`claim_id`、`kind`、`file`。响应为 
 - beacon_upload_jd 传 text（最多 100000 个 UTF-16 代码单元）或 docx_base64（原件最多 3 MiB）之一。成功返回 jd_id、version、status=draft、format、sha256、创建时间和结构化字段。重复上传返回原版本。明确指定本工作台的 jd_id 可追加新版本；原件已属另一档案时返回 409。无效输入返回 422。
 - beacon_list_jds 按档案 ID 倒序返回最新版本摘要，limit 默认 20，最多 100，before 使用上一页 next_before。
 - beacon_get_jd 按 jd_id 读取最新草稿或指定 version。只有显式 include_source=true 才附带 source（text 或 docx_base64）。越权与不存在均返回 404。
+
+### 小红书评论获客 v2
+- 管理员 POST /api/v1/accounts 提交 site_id（xiaohongshu）、executor_id 和 label（业务别名）。按客户、站点、执行器和别名幂等登记，返回 account。GET /task-catalog 提供该客户账号。执行器只登记本机绑定的账号 ID。DSH 面板将账号 ID 绑定到本机可用 Profile，禁止不同小红书账号共用同一 Profile。未绑定时禁止回退到默认 Profile。
+- 项目创建、编辑、详情和入口导入支持 01 中的 materials。项目列表不返回资料正文。执行只通过项目建单，目标按确认发布的评论条数计量。
+- DSH 通过当前领取读取一次已绑定的脚本，按账号分开台账，按领取分开浏览器空间。按登录检查、搜索、读取笔记、读取评论、回复处理和收尾顺序回写，循环处理过程中只累计已确认的回复。无目标时如实标注跳过。插件仅允许选择当前项目的关键词及话术，本机未显式开启发送时仅预演。登录失效、风控和发送未确认转人工，禁止自动重发。
+- 原生插件的 beacon_account_list 只返回当前客户分配给该执行器的小红书账号 ID、别名和状态。DSH 面板从这里选择待绑定账号，绑定后刷新登记。
+- 管理员在对应设备重新登录后，可通过 PATCH /api/v1/accounts/{id} 提交 status 为 active，恢复本客户已登录失效的小红书账号。重复请求返回当前账号，禁止恢复已停用账号。

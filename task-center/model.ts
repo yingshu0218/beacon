@@ -21,7 +21,7 @@ export const timing = { pollSeconds: 10, heartbeatSeconds: 30, leaseMs: 120_000,
   maxAttempts: 3, retryMs: 300_000, maxRunMs: 21_600_000 } as const;
 
 const next = monotonicFactory();
-export const id = (prefix: 'task' | 'evt' | 'art' | 'exe' | 'prj' | 'dev' | 'jd' | 'jdv' | 'doc' | 'cnt' | 'dpl' | 'scr') => prefix + '_' + next();
+export const id = (prefix: 'task' | 'evt' | 'art' | 'exe' | 'prj' | 'dev' | 'jd' | 'jdv' | 'doc' | 'cnt' | 'dpl' | 'scr' | 'acc') => prefix + '_' + next();
 
 export class ApiError extends Error {
   readonly statusCode: number;
@@ -99,9 +99,15 @@ export const observedActionStates = ['running', 'completed', 'failed', 'stopped'
 export interface NativePresence {
   browser: 'ready' | 'offline' | 'unconfigured'; ordinary_running: number; observed_session?: NativeObservation;
 }
-export interface ProjectFields { name: string; objective: string; account_id?: string | null; allow_parallel?: boolean }
+export interface ProjectMaterials {
+  keywords: string[];
+  references: { name: string; text: string }[];
+  talk_tracks: string[];
+}
+export interface ProjectFields { materials?: ProjectMaterials | null; name: string; objective: string; account_id?: string | null; allow_parallel?: boolean }
 export interface ProjectCreate extends ProjectFields { task_type_id: string; source_key?: string; idempotency_key: string }
-export interface ProjectRow extends Required<ProjectFields> {
+export interface ProjectRow extends Required<Omit<ProjectFields, 'materials'>> {
+  materials: string | null;
   id: string; client_id: string; task_type_id: string; source_key: string | null;
   created_at: string; updated_at: string;
 }

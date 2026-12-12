@@ -53,13 +53,13 @@ installer=$(curl -fsS https://test.fpigeon.fun/downloads/beacon-dsh/install.sh) 
 ```sh
 npm run dsh:build
 '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh' \
-  plugin --profile desktop add "$PWD/worker-dsh/dist/beacon-dsh-plugin-1.29.1.tgz"
+  plugin --profile desktop add "$PWD/worker-dsh/dist/beacon-dsh-plugin-1.30.0.tgz"
 ```
 
 Windows 上安装 Windows 版 Ego Browser，并使用当前 DSH 安装提供的 `dsh` 命令。可使用从源码构建并复制到 Windows 的安装包，也可在本机运行 `npm run dsh:build` 后安装。以下 PowerShell 命令从仓库根目录运行，`desktop` 换为实际使用的 Profile。
 
 ```powershell
-$beaconBundle = (Resolve-Path .\worker-dsh\dist\beacon-dsh-plugin-1.29.1.tgz).Path
+$beaconBundle = (Resolve-Path .\worker-dsh\dist\beacon-dsh-plugin-1.30.0.tgz).Path
 dsh plugin --profile desktop add $beaconBundle
 ```
 
@@ -106,7 +106,7 @@ dsh plugin --profile desktop add $beaconBundle
 
 ```sh
 npm run dsh:build
-node worker-dsh/sign-package.ts https://example.org/downloads/beacon-dsh-plugin-1.29.1.tgz 1.22.0
+node worker-dsh/sign-package.ts https://example.org/downloads/beacon-dsh-plugin-1.30.0.tgz 1.22.0
 ```
 
 替换示例网址和最低兼容版本。将同一份 tgz 放到可直接下载的 HTTPS 地址，再到工作台「执行器」上传生成的 `.tgz.json`。设备每五分钟检查一次，空闲时安装，安装失败会尝试重新安装原包。请保留原始 tgz 和 DSH Profile 中的本地文件依赖。安装完成后按插件提示重启 DSH，在工作台确认设备回报的版本。Windows 默认调用 `dsh.exe`，可通过 `BEACON_DSH_CLI` 提供 CLI 可执行文件的绝对路径。配置 `updatePolicy: manual` 可跳过普通自动升级，低于最低版本的设备仍须更新。
@@ -194,3 +194,11 @@ DSH 左侧「Beacon」面板显示设备状态、已注册任务版本和就绪�
 入口 Agent 配置 Streamable HTTP MCP，地址为 `https://test.fpigeon.fun/api/v1/entry/mcp`，使用环境变量提供当前客户的管理 Bearer 凭据，加载 [Beacon 项目导入 Skill](.agents/skills/beacon-project-import/SKILL.md) 和 [Beacon 执行 Skill](.agents/skills/beacon-execution/SKILL.md)。模板由管理员在 `definitions/task-types` 维护。
 
 `npm run workbench:build` 将工作台编译到 `workbench/dist/`。部署时保持工作台和 `/api/v1` 同源，并让代理为 `/api/v1/mcp` 透传流式响应。
+
+## 小红书评论获客
+
+1. 在「账号」进入登记与项目表单。每个账号选定一台 DSH。不同项目可复用同一账号或选择其他账号。
+2. 在相应设备的 DSH → Beacon → 小红书账号点击「同步账号」，将别名绑定到独立且已登录的 Ego Profile。Profile 不上传中台。
+3. 在共享模板「小红书评论获客」下按业务分别创建项目。每个项目填写目标、关键词，导入参考文件与话术，保存后创建单次或每日执行单。修改资料只影响后续生成的新单。
+4. 执行详情可查看六个阶段及已确认的回复数。插件默认仅预演，结果中 dry_run 为 true，发布数量为零。正式发布需在本机插件配置中显式启用 xiaohongshu.armed，任务和模型不能更改该值。遇到登录失效时，在原 Profile 重新登录，再从「账号」恢复。
+5. 部署时需在中台绑定 xiaohongshu_leads@2 的当前脚本 xiaohongshu-leads，平台 any，入口 xhs-flow.js，接口版本 1。脚本来源为 worker-dsh/native/vendor/xhs-flow.js。新脚本只对新领取生效。

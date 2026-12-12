@@ -308,6 +308,9 @@ export class Repository {
   deleteTaskTypeScript(client: string, taskTypeId: string, version: number) {
     return this.db('task_type_scripts').where({ client_id: client, task_type_id: taskTypeId, task_type_version: version }).delete();
   }
+  insertAccount(row: Account, at: string) {
+    return this.db('accounts').insert({ ...row, created_at: at, updated_at: at });
+  }
   account(client: string, accountId: string) { return this.db<Account>('accounts').where({ client_id: client, id: accountId }).first(); }
   accounts(client: string) { return this.db<Account>('accounts').where({ client_id: client }).orderBy('label').orderBy('id'); }
   async project(client: string, projectId: string) {
@@ -327,11 +330,16 @@ export class Repository {
   async projects(client: string, template?: string) {
     const query = this.db<ProjectRow>('projects').where({ client_id: client });
     if (template) query.where({ task_type_id: template });
-    return (await query.orderBy('updated_at', 'desc').orderBy('id')).map(row => ({ ...row, allow_parallel: Boolean(row.allow_parallel) }));
+    return (await query.orderBy('updated_at', 'desc').orderBy('id')).map(({ materials, ...row }) =>
+      ({ ...row, allow_parallel: Boolean(row.allow_parallel) }));
   }
   insertProject(row: ProjectRow) { return this.db<ProjectRow>('projects').insert(row); }
   updateProject(client: string, id: string, fields: Partial<ProjectRow>) {
     return this.db<ProjectRow>('projects').where({ client_id: client, id }).update(fields);
+  }
+  restoreAccount(client: string, id: string, at: string) {
+    return this.db('accounts').where({ client_id: client, id, site_id: 'xiaohongshu', status: 'login_expired' })
+      .update({ status: 'active', updated_at: at });
   }
   async expireAccount(client: string, account: string, now: string) {
     await this.db('accounts').where({ client_id: client, id: account }).update({ status: 'login_expired', updated_at: now });

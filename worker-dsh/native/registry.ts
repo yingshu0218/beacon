@@ -5,6 +5,7 @@ import type { Browser, LocalAccount, NativeCenter } from './runner.ts';
 export interface ReadyContext {
   defaultProfile?: string;
   accounts: readonly string[];
+  xhsAccounts?: readonly string[];
   taskProfile?: (id: string) => string | undefined;
   entryUrl?: string;
 }

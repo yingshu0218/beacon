@@ -178,3 +178,8 @@
 - job_descriptions 使用 jd_ULID，保存最新 version、title、company 和 city。仅表示待核对的职位草稿。
 - job_documents 使用 doc_ULID，保存 format（text 或 docx）、原件字节的 sha256 和 Base64 内容。按客户、格式及摘要唯一。
 - job_description_versions 使用 jdv_ULID，关联 jd_id、document_id，保存从 1 递增的 version 和解析快照 JSON。每个客户的同一原件仅对应一个版本，历史版本可回读。内部寻访说明和公司简介与公开描述分开保存。
+
+### 小红书评论项目
+- 一个 xiaohongshu_leads 模板服务多个项目。每个项目绑定一个账号。同一账号可关联多个项目，单账号同一时刻只执行一单，每小时最多 12 单。
+- projects.materials 为可空 JSON 文本。对外为对象，含 keywords 字符串数组、references 文件数组（name、text）和 talk_tracks 话术数组。仅此模板可配置。文件限 UTF-8 的 txt、md、csv、json，最多 8 份。关键词最多 50 个，话术最多 100 条，资料合计不超过 32 KiB。只保存文本，不保存本机路径或登录凭据。
+- 导入可以先建空项目。执行须有账号、目标、关键词、参考文件和话术。创建执行单时由服务写入 params.objective 与 params.materials 副本，执行和重试沿用该副本，后续每日生成的单按生成当时的项目取值。

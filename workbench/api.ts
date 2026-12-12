@@ -19,7 +19,7 @@ export interface Device {
     step: string | null; completed_count?: number; completion_unit?: string }[];
   supported_task_types?: { id: string; version: number; ready: boolean; workflow_actions?: string[] }[];
 }
-export interface ExecutorOverview { management?: DeviceManagement; executors: Device[]; connectorVersion: string | null }
+export interface ExecutorOverview { directory?: { accounts: TaskCatalog['accounts']; projects: Project[] }; management?: DeviceManagement; executors: Device[]; connectorVersion: string | null }
 export interface WebSession {
   user: { id: string; username: string; role: 'admin' };
   workspaces: { id: string; name: string }[];
@@ -57,7 +57,12 @@ export interface TaskCatalog {
   task_types: CatalogType[];
   accounts: { id: string; label: string; site_id: string; executor_id: string; status: 'active' | 'login_expired' | 'disabled' }[];
 }
-export interface ProjectFields { name: string; objective: string; allow_parallel: boolean; account_id: string | null }
+export interface ProjectMaterials {
+  keywords: string[];
+  talk_tracks: string[];
+  references: { name: string; text: string }[];
+}
+export interface ProjectFields { materials?: ProjectMaterials; name: string; objective: string; allow_parallel: boolean; account_id: string | null }
 export interface Project extends ProjectFields { id: string; task_type_id: string }
 export interface AssignedTaskInput { task_type_id: string; task_name: string; target_executor_id: string; idempotency_key: string; goal?: ExecutionGoal;
   project_id?: string; role_name?: string; resume_from?: { task_id: string; claim_id: string };
@@ -206,6 +211,15 @@ export async function loadProjects(clientId: string, template?: string): Promise
 }
 export async function loadProject(clientId: string, project: string): Promise<Project> {
   return (await readApi('projects/' + encodeURIComponent(project), { clientId }) as { project: Project }).project;
+}
+export async function restoreXhsAccount(clientId: string, id: string) {
+  await request('accounts/' + encodeURIComponent(id), { method: 'PATCH',
+    headers: { 'x-beacon-workspace': clientId, 'content-type': 'application/json' }, body: JSON.stringify({ status: 'active' }) });
+}
+export async function registerXhsAccount(clientId: string, label: string, executor_id: string): Promise<TaskCatalog['accounts'][number]> {
+  return (await (await request('accounts', { method: 'POST',
+    headers: { 'x-beacon-workspace': clientId, 'content-type': 'application/json' },
+    body: JSON.stringify({ site_id: 'xiaohongshu', label, executor_id }) })).json()).account;
 }
 export async function saveProject(clientId: string, input: ProjectFields & { task_type_id?: string; idempotency_key?: string }, projectId?: string): Promise<Project> {
   const path = projectId ? 'projects/' + encodeURIComponent(projectId) : 'projects';

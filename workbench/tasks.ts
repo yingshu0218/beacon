@@ -1,14 +1,16 @@
-import { ApiFailure, createTask, dispatchSchedule, dispatchTask, loadArtifact, loadDailyPlans, loadExecutionBoard, loadExecutors, loadProject, loadProjects,
+import { registerXhsAccount, ApiFailure, createTask, dispatchSchedule, dispatchTask, loadArtifact, loadDailyPlans, loadExecutionBoard, loadExecutors, loadProject, loadProjects,
   loadTaskCatalog, loadTaskDetail, loadTaskList, renameTemplate, saveDailyPlan, saveProject, setDailyPlanEnabled,
   type AssignedTaskInput, type CatalogType, type Device, type DispatchMode, type ExecutionBoard, type ExecutionGoal, type Project, type TaskCatalog, type TaskDetail,
   type DailyPlan, type TaskListItem, type TaskPage, type TaskStatus } from './api.ts';
 import { refreshActionClocks, renderActionFlow, taskActionNodes } from './action-flow.ts';
 import { readSchedule, renderDailyPlans, renderExecutionBoard, renderSchedule } from './execution-board.ts';
+import { breadcrumbs, chevron } from './secondary.ts';
 
 const statuses = { pending: '待领取', running: '执行中', waiting_human: '待人工', succeeded: '已完成', failed: '失败', canceled: '已取消' };
 const stepStatuses = { ...statuses, completed: '已完成', pending: '等待执行', waiting_human: '等待人工' };
 const modes: Record<DispatchMode, string> = { immediate: '立即执行', enqueue: '仅入队' };
-const reasons: Record<string, string> = { LOGIN_EXPIRED: '猎聘登录已失效', CAPTCHA: '页面要求安全验证',
+const reasons: Record<string, string> = { LOGIN_EXPIRED: '站点登录已失效', RISK_CONTROL: '页面要求人工检查',
+  SUBMIT_NOT_CONFIRMED: '请人工核对发送结果，避免重复回复', CAPTCHA: '页面要求安全验证',
   LEASE_EXPIRED: '任务租约已到期', OUTPUT_INVALID: '结构化结果校验失败', TIMEOUT: '任务执行超时',
   SESSION_UNAVAILABLE: '原 DSH 会话无法续接或正在使用', SESSION_REJECTED: '本机要求新建会话，需在工作台改用新会话重新派发',
   BROWSER_UNAVAILABLE: '项目的浏览器 Profile 暂不可用' };
@@ -19,11 +21,23 @@ const timestamp = (at: string, short = false) => `<time datetime="${esc(at)}" ti
 const taskLink = (taskId: string) => '#tasks/' + encodeURIComponent(taskId);
 const templateLink = (template: string) => '#tasks/template/' + encodeURIComponent(template);
 const projectLink = (project: string) => '#projects/' + encodeURIComponent(project);
+const tasksHome = { label: '任务模板', href: '#tasks' };
+const templateCrumb = (type: CatalogType) => ({ label: type.name, href: templateLink(type.id) });
+const projectCrumb = (project: Project) => ({ label: project.name, href: projectLink(project.id) });
+const scheduleCrumb = { label: '今日任务编排', href: '#execution-board/plan' };
 const mayDispatch = (task: Pick<TaskListItem, 'status' | 'target_executor_id' | 'dispatch_mode'>) =>
   task.status === 'pending' && Boolean(task.target_executor_id) && task.dispatch_mode === 'enqueue';
 const badge = (task: Pick<TaskListItem, 'status' | 'target_executor_id' | 'dispatch_mode'>) =>
   `<span class="task-badge" data-state="${task.status}"><i></i>${mayDispatch(task) ? '待发起' : statuses[task.status]}</span>`;
 const json = (value: unknown) => '<pre class="task-json">' + esc(JSON.stringify(value, null, 2)) + '</pre>';
+const templateModes = {
+  workbench: { order: 0, label: '支持建单' }, api: { order: 1, label: '仅通过接口建单' }, draft: { order: 2, label: '待定义执行' },
+};
+const templateMode = (type: CatalogType): keyof typeof templateModes =>
+  type.draft ? 'draft' : type.executor_configured ? 'workbench' : 'api';
+const capability = (mode: keyof typeof templateModes) => `<span class="template-capability" data-mode="${mode}">${templateModes[mode].label}</span>`;
+const goalLabel = (goal: NonNullable<CatalogType['goal']>) => goal.fixed ? '单次目标' : '默认目标';
+const goalValue = (goal: NonNullable<CatalogType['goal']>, unit?: string) => `${goal.default_count}${unit ? ' ' + esc(unit) : ''}`;
 
 function templateGoal(type: CatalogType) {
   const metric = type.completion_unit
@@ -32,37 +46,59 @@ function templateGoal(type: CatalogType) {
   return `<p class="template-objective">${esc(type.instructions)}</p>${type.draft ? '<p class="template-metric">待定义执行</p>' : metric}`;
 }
 
-function renderTemplates(catalog: TaskCatalog) {
-  const cards = catalog.task_types.map(type => `<article class="panel template-card"><h2><a href="${templateLink(type.id)}">${esc(type.name)}</a></h2>
-    <p class="template-callname">调用名 <code>${esc(type.id)}</code> · v${type.version}</p>
-    ${templateGoal(type)}<a class="btn sm" href="${templateLink(type.id)}">查看项目</a></article>`).join('');
-  return `<section class="page"><header class="page-head"><h1>任务</h1></header>
-    ${cards ? `<div class="template-grid">${cards}</div>` : '<p>当前没有任务模板。</p>'}</section>`;
+export function renderTemplates(catalog: TaskCatalog) {
+  const rows = catalog.task_types.map(type => ({ type, mode: templateMode(type) }))
+    .sort((a, b) => templateModes[a.mode].order - templateModes[b.mode].order);
+  const list = rows.map(({ type, mode }, index) => `<li><a class="catalog-row" href="${templateLink(type.id)}" aria-labelledby="catalog-name-${index}">
+    <span class="catalog-identity"><strong id="catalog-name-${index}">${esc(type.name)}</strong>
+      <span class="catalog-reference"><code>${esc(type.id)}</code> · v${type.version}</span></span>
+    <span class="catalog-goal">${esc(type.instructions)}${type.goal ? `<span class="catalog-reference">${goalLabel(type.goal)} ${goalValue(type.goal, type.completion_unit)}</span>`
+      : type.completion_unit ? `<span class="catalog-reference">计量单位 ${esc(type.completion_unit)}</span>` : ''}</span>
+    ${capability(mode)}${chevron}</a></li>`).join('');
+  return `<section class="page template-catalog"><header class="page-head"><h1>任务模板</h1></header>
+    <div class="panel catalog-panel">${list ? `<div class="catalog-columns" aria-hidden="true"><span>模板名称</span><span>业务目标</span><span>建单能力</span></div>
+    <ul class="catalog-list" aria-label="任务模板目录">${list}</ul>` : '<div class="empty">当前没有任务模板。</div>'}</div></section>`;
 }
 function chooseExecutionTemplate(catalog: TaskCatalog, daily = false) {
   const cards = catalog.task_types.filter(type => type.executor_configured && !type.draft).map(type =>
     `<article class="panel template-card"><h2>${esc(type.name)}</h2>${templateGoal(type)}<div class="schedule-actions">
-      <a class="btn sm primary" href="${templateLink(type.id)}/new/${daily ? 'daily' : 'plan'}">${daily ? '创建每日计划' : '创建执行单'}</a>
-      <a class="btn sm" href="${templateLink(type.id)}">查看项目</a></div></article>`).join('');
-  return `<section class="page"><a class="task-back" href="#execution-board/plan">‹ 返回今日任务编排</a>
+      ${type.id === 'xiaohongshu_leads' ? '<span class="sub">请从项目创建执行单或每日计划</span>' : `<a class="btn sm primary" href="${templateLink(type.id)}/new/${daily ? 'daily' : 'plan'}">${daily ? '创建每日计划' : '创建执行单'}</a>`}
+      <a class="btn sm"  href="${templateLink(type.id)}">查看项目</a></div></article>`).join('');
+  return `<section class="page secondary-page">${breadcrumbs([scheduleCrumb], '选择任务模板')}
     <header class="page-head"><h1>选择任务模板</h1></header>
     ${cards ? `<div class="template-grid">${cards}</div>` : '<p>当前没有可派单的任务模板。</p>'}</section>`;
 }
 function templateEditor(type: CatalogType) {
-  return `<form class="panel template-rename" id="template-rename">
+  return `<details class="template-editor" id="template-editor"><summary class="btn">编辑名称</summary>
+    <form class="panel template-rename" id="template-rename">
     <div class="field"><label for="template-name">任务中文名</label>
       <input id="template-name" name="name" class="input" required maxlength="120" value="${esc(type.name)}"></div>
     <div class="template-rename-foot">
       <p class="template-callname">唯一调用名 <code>${esc(type.id)}</code> · 版本 v${type.version}（改名不影响调用名和版本）</p>
       <span><button class="btn sm" type="button" data-template-reset>恢复默认</button>
       <button class="btn sm primary" type="submit">保存名称</button></span></div>
-    <p class="notice" role="alert"></p></form>`;
+    <p class="notice" role="alert"></p></form></details>`;
 }
-function projectCards(rows: Project[]) {
-  return `<section class="task-projects"><div class="section-title"><h2>项目</h2></div>
-    ${rows.length ? `<div class="template-grid">${rows.map(project => `<article class="panel template-card">
-      <h2><a href="${projectLink(project.id)}">${esc(project.name)}</a></h2>
-      <p class="template-objective">${esc(project.objective)}</p></article>`).join('')}</div>` : '<p>此任务还没有项目。</p>'}</section>`;
+function templateProjects(rows: Project[]) {
+  return `<section class="panel template-projects" aria-labelledby="template-projects-title"><div class="secondary-toolbar"><h2 id="template-projects-title">项目</h2></div>
+    ${rows.length ? `<ul class="project-list">${rows.map(project => `<li><a href="${projectLink(project.id)}">
+      <span><strong>${esc(project.name)}</strong><span>${esc(project.objective)}</span></span>${chevron}</a></li>`).join('')}</ul>`
+      : '<div class="empty">此模板还没有项目。</div>'}</section>`;
+}
+
+function executionAgents(agents: NonNullable<TaskPage['active_executors']>) {
+  return agents.length ? `<ul class="template-agents">${agents.map(agent => `<li><strong>${esc(agent.name)}</strong>
+      <span>${agent.running_tasks} 单执行中</span></li>`).join('')}</ul>` : '<p class="sub">当前没有 Agent 在执行。</p>';
+}
+
+function templateInfo(type: CatalogType, agents: NonNullable<TaskPage['active_executors']>) {
+  return `<aside class="panel template-info" aria-labelledby="template-info-title"><h2 id="template-info-title">模板信息</h2>
+    <dl><div><dt>调用名</dt><dd><code>${esc(type.id)}</code></dd></div>
+    <div><dt>版本</dt><dd>v${type.version}</dd></div>
+    <div><dt>建单能力</dt><dd>${capability(templateMode(type))}</dd></div>
+    ${type.completion_unit ? `<div><dt>计量单位</dt><dd>${esc(type.completion_unit)}</dd></div>` : ''}
+    ${type.goal ? `<div><dt>${goalLabel(type.goal)}</dt><dd>${goalValue(type.goal, type.completion_unit)}</dd></div>` : ''}</dl>
+    <section><h3>正在执行的 Agent</h3>${executionAgents(agents)}</section></aside>`;
 }
 
 function renderList(data: TaskPage, state: View) {
@@ -81,38 +117,89 @@ function renderList(data: TaskPage, state: View) {
   const type = state.template;
   const project = state.project;
   const agents = data.active_executors ?? [];
-  const activity = type ? `<div class="template-status"><section class="panel template-card">${project
-    ? `<p class="template-objective">${esc(project.objective)}</p><p class="template-metric">
-      ${project.account_id ? '已关联站点账号' : '待关联站点账号'} · ${project.allow_parallel ? '允许并发' : '本项目串行'}${type.draft ? ' · 待定义执行' : ''}</p>`
-    : templateGoal(type)}</section>
-    <section class="panel template-card"><h2>正在执行的 Agent <span>${agents.length}</span></h2>
-    ${agents.length ? `<ul class="template-agents">${agents.map(agent => `<li><strong>${esc(agent.name)}</strong>
-      <span>${agent.running_tasks} 单执行中</span></li>`).join('')}</ul>` : '<p>当前没有 Agent 在执行此模板。</p>'}</section></div>` : '';
-  const back = project && type ? templateLink(type.id) : '#tasks';
-  return `<section class="page">${type ? `<a class="task-back" href="${back}">‹ 返回任务</a>` : ''}
+  const account = project?.account_id && state.catalog?.accounts.find(row => row.id === project.account_id);
+  const activity = project ? `<div class="panel secondary-overview"><section><h2>业务目标</h2><p>${esc(project.objective)}</p></section>
+    <section><h2>执行设置</h2><p>${account ? esc(account.label) : project.account_id ? '已关联站点账号' : '待关联站点账号'}</p>
+    ${type?.id === 'xiaohongshu_leads' ? `<p class="sub">${project.materials ? `${project.materials.keywords.length} 个关键词 · ${project.materials.references.length} 份参考文件 · ${project.materials.talk_tracks.length} 条话术` : '请编辑项目补齐资料'}</p>` : ''}
+    <p class="sub">${project.allow_parallel ? '允许并发' : '本项目串行'}</p>${type?.draft ? '<p class="sub">待定义执行</p>' : ''}</section>
+    <section><h2>正在执行的 Agent</h2>${executionAgents(agents)}</section></div>`
+    : type ? `<div class="secondary-columns template-layout">${templateProjects(state.projects ?? [])}${templateInfo(type, agents)}</div>` : '';
+  return `<section class="page${type ? ' secondary-page' : ''}">${type ? breadcrumbs(project ? [tasksHome, templateCrumb(type)] : [tasksHome], project?.name ?? type.name) : ''}
     <header class="page-head"><div><h1>${project ? esc(project.name) : type ? esc(type.name) : '待处理'}</h1>
-    ${project && type ? `<p class="sub">${esc(type.name)}</p>` : ''}</div>
+    ${type ? project ? `<p class="sub">${esc(type.name)} · v${type.version}</p>` : `<p class="sub template-description">${esc(type.instructions)}</p>` : ''}</div>
     ${project ? `<div class="right"><a class="btn" href="${projectLink(project.id)}/edit">编辑项目</a>
-      ${type?.executor_configured && !type.draft && project.account_id ? `<a class="btn primary" href="${projectLink(project.id)}/new">创建执行单</a>` : ''}</div>`
-    : type ? `<div class="right"><a class="btn primary" href="${templateLink(type.id)}/project">创建项目</a></div>` : ''}</header>
-    ${type && !project ? templateEditor(type) : ''}${activity}${type && !project ? projectCards(state.projects ?? []) : ''}
-    ${type ? `<div class="section-title"><h2>${project ? '执行记录' : '全部执行记录'}</h2><span class="sub">已完成 <strong>${data.summary?.completed_tasks ?? 0}</strong> 单</span></div>` : ''}
-    ${selector}<p class="notice" role="alert">${esc(state.actionError ?? '')}</p><div class="panel">${content}${previous || data.next_before ? `<div class="panel-foot task-pages">
+      ${type?.executor_configured && !type.draft && project.account_id && (type.id !== 'xiaohongshu_leads' || project.materials) ? `<a class="btn primary" href="${projectLink(project.id)}/new">创建执行单</a>` : ''}</div>`
+    : type ? `<div class="right">${templateEditor(type)}<a class="btn primary" href="${templateLink(type.id)}/project">创建项目</a></div>` : ''}</header>
+    ${activity}
+    <p class="notice" role="alert">${esc(state.actionError ?? '')}</p><div class="panel task-records">
+    ${type ? `<div class="secondary-toolbar"><div class="task-record-title"><h2>${project ? '执行记录' : '全部执行记录'}</h2>
+    ${data.summary ? `<span class="sub">已完成 <strong>${data.summary.completed_tasks}</strong> 单</span>` : ''}</div>${selector}</div>` : ''}
+    ${content}${previous || data.next_before ? `<div class="panel-foot task-pages">
     <button class="btn sm" type="button" data-task-page="prev" ${previous ? '' : 'disabled'}>上一页</button>
     <button class="btn sm" type="button" data-task-page="next" ${data.next_before ? '' : 'disabled'}>下一页</button></div>` : ''}</div></section>`;
 }
 
-function renderProjectForm(type: CatalogType, catalog: TaskCatalog, project?: Project) {
+function projectMaterials(project?: Project) {
+  const materials = project?.materials;
+  return `<section class="form-section"><h2>项目资料</h2>
+    <p class="sub">资料仅供本项目使用。已创建的执行单保留原内容，每日计划在生成新单时读取最新资料。</p>
+    <div class="form-grid">
+      <div class="field"><label for="keywords">搜索关键词 · 每行一个</label>
+        <textarea class="input" id="keywords" name="keywords" required>${esc(materials?.keywords.join('\n') ?? '')}</textarea></div>
+      <div class="field"><label for="talk-tracks">话术库 · 每行一条</label>
+        <textarea class="input" id="talk-tracks" name="talk_tracks" required>${esc(materials?.talk_tracks.join('\n') ?? '')}</textarea>
+        <label for="track-file">从文件导入并替换话术</label><input id="track-file" type="file" accept=".txt,.md"></div>
+      <div class="field form-wide"><label for="reference-files">参考文件 · 最多 8 份</label>
+        ${(materials?.references ?? []).map((file, i) => `<details><summary>${esc(file.name)}</summary>
+          <textarea class="input" name="ref-${i}" aria-label="${esc(file.name)}">${esc(file.text)}</textarea>
+          <label><input type="checkbox" name="remove-${i}"> 移除此文件</label></details>`).join('')}
+        <input id="reference-files" name="references" type="file" multiple accept=".txt,.md,.csv,.json" ${materials ? '' : 'required'}>
+        <p class="sub">支持 UTF-8 的 TXT、MD、CSV、JSON。同名文件会被替换。项目资料合计不超过 32 KiB。</p></div>
+    </div></section>`;
+}
+async function textFile(file: File) {
+  if (file.size > 32768 || !/\.(txt|md|csv|json)$/i.test(file.name)) throw new Error('请选择不超过 32 KiB 的文本文件');
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+  if (!text.trim() || text.includes('\0')) throw new Error('参考文件必须是非空的 UTF-8 文本');
+  return text;
+}
+async function readMaterials(data: FormData, project?: Project) {
+  const files = new Map<string,string>();
+  project?.materials?.references.forEach(({name}, i) => {
+    if (!data.has('remove-' + i)) files.set(name, String(data.get('ref-' + i) ?? ''));
+  });
+  for (const file of data.getAll('references')) {
+    if (file instanceof File && file.name) files.set(file.name, await textFile(file));
+  }
+  const lines = (name: string) => String(data.get(name) ?? '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  const materials = { references: Array.from(files, ([name,text]) => ({ name,text })),
+    keywords: lines('keywords'), talk_tracks: lines('talk_tracks') };
+  if (!files.size || files.size > 8 || !materials.keywords.length || !materials.talk_tracks.length) throw new Error('请填写关键词、话术，并保留 1 至 8 份参考文件');
+  if (new Blob([JSON.stringify(materials)]).size > 32768) throw new Error('项目资料总计不能超过 32 KiB');
+  return materials;
+}
+export function renderProjectForm(type: CatalogType, catalog: TaskCatalog, project?: Project, devices: Device[] = []) {
+  const xhs = type.id === 'xiaohongshu_leads';
   const back = project ? projectLink(project.id) : templateLink(type.id);
   const accounts = catalog.accounts.filter(a => a.site_id === type.site_id);
-  return `<section class="page task-create"><a class="task-back" href="${back}">‹ 返回</a>
-    <header class="page-head"><div><h1>${project ? '编辑项目' : '创建项目'}</h1><p class="sub">${esc(type.name)}</p></div></header>
+  const title = project ? '编辑项目' : '创建项目';
+  return `<section class="page secondary-page task-create">${breadcrumbs([tasksHome, templateCrumb(type), ...(project ? [projectCrumb(project)] : [])], title)}
+    <header class="page-head"><div><h1>${title}</h1><p class="sub">${esc(type.name)}</p></div></header>
     <form class="panel" id="project-form"><div class="panel-body task-form-fields">
+      <section class="form-section"><h2>项目信息</h2><div class="form-grid">
       <div class="field"><label for="project-name">项目名称</label><input id="project-name" name="name" class="input" required maxlength="120" value="${esc(project?.name ?? '')}"></div>
-      <div class="field"><label for="project-objective">业务目标</label><textarea id="project-objective" name="objective" class="input" required maxlength="1000">${esc(project?.objective ?? '')}</textarea></div>
+      <div class="field form-wide"><label for="project-objective">业务目标</label><textarea id="project-objective" name="objective" class="input" required maxlength="1000">${esc(project?.objective ?? '')}</textarea></div>
+      </div></section>${xhs ? projectMaterials(project) : ''}<section class="form-section"><h2>执行设置</h2><div class="form-grid">
       <div class="field"><label for="project-account">站点账号</label><select id="project-account" class="input" name="account_id">
-        <option value="">稍后关联</option>${accounts.map(a => `<option value="${esc(a.id)}" ${project?.account_id === a.id ? 'selected' : ''}>${esc(a.label)}</option>`).join('')}</select></div>
+        <option value="">稍后关联</option>${accounts.map(a => `<option value="${esc(a.id)}" ${project?.account_id === a.id ? 'selected' : ''}>${esc(a.label)}${xhs ? ' · ' + esc(devices.find(d => d.id === a.executor_id)?.name ?? '设备离线') + (devices.some(d => d.account_ids?.includes(a.id)) ? ' · 已绑定' : ' · 待绑定') : ''}</option>`).join('')}</select></div>
+      ${xhs ? `<details class="field"><summary>登记账号</summary>
+        <label for="account-label">账号别名</label><input id="account-label" class="input" maxlength="120">
+        <label for="account-device">登录所在的 DSH</label><select id="account-device" class="input">
+          <option value="">选择设备</option>${devices.filter(d => d.kinds.includes('dsh')).map(d => `<option value="${esc(d.id)}">${esc(d.name)}</option>`).join('')}</select>
+        <button type="button" class="btn" data-register-account>登记并选用</button></details>
+        <p class="sub form-wide" id="account-binding">登记后，在对应设备的 DSH → Beacon → 小红书账号中同步账号并绑定已登录的 Profile。插件默认仅预演。</p>` : ''}
       <label class="project-parallel"><input type="checkbox" name="allow_parallel" ${project?.allow_parallel !== false ? 'checked' : ''}>允许本项目的执行单并发</label>
+      </div></section>
       <p class="notice" role="alert"></p></div><div class="panel-foot"><a class="btn" href="${back}">取消</a>
       <button class="btn primary" type="submit">${project ? '保存' : '创建项目'}</button></div></form></section>`;
 }
@@ -152,16 +239,22 @@ function renderForm(type: CatalogType, devices: Device[], project?: Project, res
     <div class="field"><label for="wait-jitter-${index}">最多额外等待（秒）</label>
       <input class="input" inputmode="decimal" pattern="[0-9]{1,5}([.][0-9]{1,3})?" id="wait-jitter-${index}" name="wait_jitter_${index}" placeholder="0"></div>
     </fieldset>`).join('');
-  return `<section class="page task-create"><a class="task-back" href="${back}">‹ ${toSchedule ? '返回今日任务编排' : '返回执行记录'}</a>
-    <header class="page-head"><div><h1 id="task-create-title">${resume ? '继续原 DSH 会话' : daily ? '创建每日计划' : '创建执行单'}</h1><div class="sub">${esc(project?.name ?? type.name)} · v${type.version}</div></div></header>
+  const title = resume ? '继续原 DSH 会话' : daily ? '创建每日计划' : '创建执行单';
+  const path = toSchedule ? [scheduleCrumb] : [tasksHome, templateCrumb(type), ...(project ? [projectCrumb(project)] : [])];
+  return `<section class="page secondary-page task-create">${breadcrumbs(path, title)}
+    <header class="page-head"><div><h1 id="task-create-title">${title}</h1><div class="sub">${esc(project?.name ?? type.name)} · v${type.version}</div></div></header>
     <form class="panel" id="task-create" method="post"><div class="panel-body task-form-fields">
-    <div class="field"><label for="task-name">执行单名称</label><input required class="input" id="task-name" name="task_name" maxlength="120" autocomplete="off"></div>
+    <section class="form-section"><h2>执行信息</h2><div class="form-grid">
+    <div class="field form-wide"><label for="task-name">执行单名称</label><input required class="input" id="task-name" name="task_name" maxlength="120" autocomplete="off"></div>
     ${project ? '<div class="field"><label for="role-name">角色名称</label><input class="input" id="role-name" name="role_name" required maxlength="120" placeholder="如 获客员工"></div>' : ''}
-    ${goal}<div class="field" id="task-agent-field">${agentField(type, devices)}</div>
+    <div class="field" id="task-agent-field">${agentField(type, devices)}</div></div></section>
+    ${goal ? `<section class="form-section"><h2>业务目标</h2><div class="form-grid">${goal}</div></section>` : ''}
+    <section class="form-section"><h2>执行时间</h2><div class="form-grid">
     ${resume ? '' : `<div class="field"><label for="task-recurrence">执行频率</label>
       <select class="input" id="task-recurrence" name="schedule_mode"><option value="once">单次</option>
       <option value="daily" ${daily ? 'selected' : ''}>每天</option></select></div>`}
-    ${singleTime}${dailyTime}${waitRows ? `<details><summary>步骤等待</summary>${waitRows}</details>` : ''}
+    ${singleTime}${dailyTime}${waitRows ? `<details class="form-wide form-disclosure"><summary>步骤等待</summary>${waitRows}</details>` : ''}
+    </div></section>
     <div class="notice" role="alert" id="task-create-error"></div></div>
     <div class="panel-foot"><a class="btn" href="${back}">取消</a><button type="submit" class="btn primary">${daily ? '创建每日计划' : '创建执行单'}</button></div></form></section>`;
 }
@@ -170,20 +263,19 @@ function evidence(artifactId: string, label: string) {
   return `<button type="button" class="btn sm task-evidence" data-artifact="${esc(artifactId)}">${esc(label)}</button>`;
 }
 
-function renderDetail(detail: TaskDetail, selectedClaim?: string, dispatching = false, actionError?: string) {
+export function renderDetail(detail: TaskDetail, selectedClaim?: string, dispatching = false, actionError?: string) {
   const { task, definition, artifacts, runs, events } = detail;
   const templateName = detail.template_name ?? definition.name ?? definition.id;
   const run = runs.find(row => row.claim_id === selectedClaim) ?? runs.at(-1);
   const steps = run?.workflow ?? task.orchestration?.steps ?? definition.workflow ?? [];
   const complete = run?.steps.filter(step => step.status === 'completed').length ?? 0;
-  const percentage = steps.length ? Math.round(100 * complete / steps.length) : 0;
   const active = run?.status === 'running';
   const receipt = task.wait_reason ? reasons[task.wait_reason] ?? task.wait_reason : task.error?.message;
   const runSelect = runs.length > 1 ? `<label class="task-filter">执行记录 <select class="input" id="task-attempt">
     <option value="" ${!selectedClaim ? 'selected' : ''}>最新领取</option>${runs.map((row, i) =>
       `<option value="${esc(row.claim_id)}" ${row.claim_id === selectedClaim ? 'selected' : ''}>第 ${i + 1} 次领取 · ${clock(row.started_at)}</option>`).join('')}</select></label>` : '';
   const flowView = renderActionFlow(taskActionNodes(steps, run?.steps ?? [], active),
-    definition.executor_configured ? '等待执行器上报动作' : '此版本没有工作流动作');
+    definition.executor_configured ? '等待执行器上报动作' : '此版本没有工作流动作', { showProgress: false });
   const activities: { at: string; label: string; summary?: string; evidence?: string[]; state: string }[] = [];
   if (run) {
     activities.push({ at: run.started_at, label: '已领取任务', state: 'running' });
@@ -203,45 +295,48 @@ function renderDetail(detail: TaskDetail, selectedClaim?: string, dispatching = 
   const timeline = activities.reverse().map(item => `<li data-state="${item.state}">${timestamp(item.at, true)}<i aria-hidden="true"></i><div>
     <strong>${esc(item.label)}</strong>${item.summary ? `<p>${esc(item.summary)}</p>` : ''}
     ${(item.evidence ?? []).map(key => evidence(key, '查看截图')).join('')}</div></li>`).join('');
-  const allEvidence = artifacts.length ? `<details><summary>全部证据（${artifacts.length}）</summary><div class="task-file-list">${artifacts.map(file =>
+  const allEvidence = artifacts.length ? `<details data-result-panel="evidence"><summary>全部证据（${artifacts.length}）</summary><div class="task-file-list">${artifacts.map(file =>
     evidence(file.id, (file.kind === 'screenshot' ? '截图' : file.kind === 'log' ? '日志' : '文件') + ' · ' + clock(file.created_at))).join('')}</div></details>` : '';
-  const percent = steps.length ? `<div class="agent-pct" title="已完成 ${complete} 项，共 ${steps.length} 项">${percentage}%</div>` : '';
   const finalResult = run === runs.at(-1) ? task.result : null;
   const result = finalResult as { completed_count?: number; completed_unit?: string } | null;
   const unit = definition.completion_unit;
   const goal = definition.goal ? (task.params as { goal?: ExecutionGoal }).goal : undefined;
-  const quantity = unit && (goal || run?.completed_count !== undefined || result?.completed_count !== undefined)
-    ? `<div class="agent-quantity">
-      ${goal ? `<div><span>目标数量</span><strong>${goal.target_count} ${esc(unit)}</strong></div>` : ''}
-      ${run?.completed_count === undefined ? '' : `<div><span>${active ? '本次实时完成量' : '本次上报完成量'}</span><strong>${run.completed_count} ${esc(unit)}</strong></div>`}
-      ${result?.completed_count === undefined ? '' : `<div><span>最终完成量</span><strong>${result.completed_count} ${esc(unit)}</strong></div>`}</div>` : '';
-  const assignment = task.target_executor_name ? `<span>执行 Agent · ${esc(task.target_executor_name)}</span>` : '';
+  const quantity = unit ? `
+    ${goal ? `<div><dt>目标数量</dt><dd>${goal.target_count} ${esc(unit)}</dd></div>` : ''}
+    ${run?.completed_count === undefined ? '' : `<div><dt>${active ? '本次实时完成量' : '本次上报完成量'}</dt><dd>${run.completed_count} ${esc(unit)}</dd></div>`}
+    ${result?.completed_count === undefined ? '' : `<div><dt>最终完成量</dt><dd>${result.completed_count} ${esc(unit)}</dd></div>`}` : '';
+  const agent = esc(run?.executor_name ?? task.target_executor_name ?? '—');
   const project = task.project_id ? projectLink(task.project_id) : undefined;
-  const historyActions = project && task.status !== 'running' ? `<div class="run-actions">
+  const historyActions = project && task.status !== 'running' ? `
     <a class="btn sm" href="${project}/new">开启新会话</a>
-    ${run?.session_id && run.finished_at ? `<a class="btn sm" href="${project}/new/${encodeURIComponent(task.id)}/${encodeURIComponent(run.claim_id)}">继续原会话</a>` : ''}</div>` : '';
-  return `<section class="wfd"><div class="wfd-left"><header class="wfd-head"><a class="task-back" href="${project ?? templateLink(task.task_type_id)}">
-    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M14 8H2m5-5L2 8l5 5"/></svg>返回执行记录</a>
+    ${run?.session_id && run.finished_at ? `<a class="btn sm" href="${project}/new/${encodeURIComponent(task.id)}/${encodeURIComponent(run.claim_id)}">继续原会话</a>` : ''}` : '';
+  const dispatch = mayDispatch(task) ? `<button type="button" class="btn primary" data-dispatch="${esc(task.id)}" ${dispatching ? 'disabled' : ''}>发起执行</button>` : '';
+  const path = [tasksHome, { label: templateName, href: templateLink(task.task_type_id) }, ...(project ? [{ label: '项目', href: project }] : [])];
+  const results = `${definition.executor_configured ? '' : `<details data-result-panel="input"><summary>输入参数</summary>${json(task.params)}</details>`}
+    ${finalResult === null ? '' : `<details data-result-panel="output" open><summary>结构化结果</summary>${json(finalResult)}</details>`}${allEvidence}`;
+  return `<section class="page secondary-page task-detail">${breadcrumbs(path, '执行单')}
+    <header class="page-head wfd-head"><div>
     <h1>${esc(task.task_name ?? templateName)} ${badge(task)}</h1>
       <div class="wfd-meta"><span class="mono">${esc(task.id)}</span><span>${esc(templateName)} · v${task.task_type_version}</span>
-      ${task.role_name ? `<span>${esc(task.role_name)}</span>` : ''}${assignment || `<span>${modes[task.dispatch_mode]}</span>`}
-      ${task.planned_at ? `<span>计划执行 ${timestamp(task.planned_at)}</span>` : ''}
-      ${goal?.due_at ? `<span>目标截止 ${timestamp(goal.due_at)}</span>` : ''}</div></header>
-    <div class="wfd-scroll">${historyActions}
-    ${mayDispatch(task) ? `<div class="run-actions"><button type="button" class="btn primary" data-dispatch="${esc(task.id)}" ${dispatching ? 'disabled' : ''}>发起执行</button></div>` : ''}
+      ${task.role_name ? `<span>${esc(task.role_name)}</span>` : ''}${task.target_executor_name ? '' : `<span>${modes[task.dispatch_mode]}</span>`}</div></div>
+    ${historyActions || dispatch ? `<div class="right">${historyActions}${dispatch}</div>` : ''}</header>
+    <dl class="panel execution-facts"><div><dt>执行 Agent</dt><dd>${agent}</dd></div>
+    <div><dt>计划执行</dt><dd>${task.planned_at ? timestamp(task.planned_at) : '—'}</dd></div>${quantity}
+    ${goal?.due_at ? `<div><dt>目标截止</dt><dd>${timestamp(goal.due_at)}</dd></div>` : ''}</dl>
     ${actionError ? `<p class="notice" role="alert">${esc(actionError)}</p>` : ''}
     ${receipt ? `<p class="task-callout" data-state="${task.status}" role="status">${esc(receipt)}</p>` : ''}
-    <section class="panel wfd-flow-panel"><div class="wfd-flow-head"><h2>动作流</h2>${runSelect}</div>${flowView}</section>
-    <div class="task-details">${definition.executor_configured ? '' : `<details><summary>输入参数</summary>${json(task.params)}</details>`}
-      ${finalResult === null ? '' : `<details open><summary>结构化结果</summary>${json(finalResult)}</details>`}${allEvidence}</div></div></div>
-    <aside class="wfd-right" aria-label="Agent 实时进展"><header class="wfd-r-head"><h2>Agent 实时进展</h2>
-      ${active ? '<span class="agent-live"><i></i>执行中</span>' : ''}</header><div class="wfd-r-scroll">
-    <div class="agent-card"><div class="agent-top"><div><strong>${esc(run?.executor_name ?? task.target_executor_name ?? 'DSH')}</strong>
-      <div>${run ? (run.status === 'pending' ? '已安排重试' : statuses[run.status]) : mayDispatch(task) ? '等待发起' : '等待执行器领取'}</div></div>${percent}</div>
-      ${steps.length ? `<progress max="${steps.length}" value="${complete}" aria-label="已完成步骤"></progress>` : ''}
+    <div class="secondary-columns"><div class="wfd-left">
+    <section class="panel wfd-flow-panel"><div class="secondary-toolbar"><h2>动作流</h2>${runSelect}</div>${flowView}</section>
+    <section class="panel task-details"><div class="secondary-toolbar"><h2>结果与证据</h2></div>
+      ${results.trim() ? `<div class="task-result-panels">${results}</div>` : '<div class="empty">暂无执行结果或证据。</div>'}</section></div>
+    <aside class="panel wfd-right" aria-labelledby="execution-activity-title"><header class="secondary-toolbar"><h2 id="execution-activity-title">执行动态</h2></header>
+    <div class="agent-card"><div class="agent-top"><strong>${agent}</strong>
+      <span>${run ? (run.status === 'pending' ? '已安排重试' : statuses[run.status]) : mayDispatch(task) ? '等待发起' : '等待执行器领取'}</span></div>
+      ${steps.length ? `<div class="agent-progress readout"><span>步骤进度</span><strong>${complete} / ${steps.length}</strong></div>
+      <progress max="${steps.length}" value="${complete}" aria-label="已完成步骤"></progress>` : ''}
       ${run ? `<div class="agent-time">${timestamp(run.started_at)} · 尝试 ${run.attempt}/${task.max_attempts}</div>` : ''}
-      ${run?.session_id ? `<p class="agent-time">DSH 会话 <code>${esc(run.session_id)}</code></p>` : ''}${quantity}</div>
-    <ol class="agent-log" aria-label="执行记录">${timeline}</ol></div></aside></section>`;
+      ${run?.session_id ? `<p class="agent-time">DSH 会话 <code>${esc(run.session_id)}</code></p>` : ''}</div>
+    <ol class="agent-log" aria-label="执行记录">${timeline}</ol></aside></div></section>`;
 }
 
 type View = { key: string; client: string; kind: 'templates' | 'choose-template' | 'board' | 'schedule' | 'list' | 'new' | 'detail' | 'project-form'; id: string;
@@ -261,7 +356,19 @@ export function taskViews(main: HTMLElement, expired: () => void) {
     state.snapshot = html;
     const scrollTop = main.scrollTop;
     const canvasLeft = main.querySelector('.flow-canvas')?.scrollLeft ?? 0;
+    const editor = main.querySelector<HTMLDetailsElement>('#template-editor[open]');
+    const focus = document.activeElement;
+    const resultPanels = new Map([...main.querySelectorAll<HTMLDetailsElement>('[data-result-panel]')]
+      .map(panel => [panel.dataset.resultPanel, panel.open]));
     main.innerHTML = html;
+    const editorSlot = main.querySelector('#template-editor');
+    if (editor && editorSlot) {
+      editorSlot.replaceWith(editor);
+      if (focus instanceof HTMLElement && editor.contains(focus)) focus.focus({ preventScroll: true });
+    }
+    for (const panel of main.querySelectorAll<HTMLDetailsElement>('[data-result-panel]')) {
+      panel.open = resultPanels.get(panel.dataset.resultPanel) ?? panel.open;
+    }
     refreshActionClocks(main);
     const canvas = main.querySelector('.flow-canvas');
     if (canvas) canvas.scrollLeft = canvasLeft;
@@ -323,7 +430,8 @@ export function taskViews(main: HTMLElement, expired: () => void) {
         const type = catalog.task_types.find(row => row.id === (project?.task_type_id ?? state.id));
         if (!type) throw new ApiFailure(404);
         state.catalog = catalog; state.project = project; state.template = type;
-        draw(state, renderProjectForm(type, catalog, project));
+        const devices = type.id === 'xiaohongshu_leads' ? await loadExecutors({ clientId: state.client }) : [];
+        draw(state, renderProjectForm(type, catalog, project, devices));
       } else if (state.kind === 'new') {
         const [catalog, rows, project, source] = await Promise.all([state.catalog ?? loadTaskCatalog(state.client), loadExecutors({ clientId: state.client }),
           state.project ?? (state.projectRoute ? loadProject(state.client, state.id) : undefined),
@@ -408,6 +516,14 @@ export function taskViews(main: HTMLElement, expired: () => void) {
   main.addEventListener('change', event => {
     const target = event.target as HTMLSelectElement;
     if (!view) return;
+    if (target.id === 'track-file') {
+      const file = (event.target as HTMLInputElement).files?.[0];
+      const area = main.querySelector<HTMLTextAreaElement>('#talk-tracks')!;
+      const notice = main.querySelector('[role="alert"]')!;
+      if (file) void textFile(file).then(text => { area.value = text; notice.textContent = ''; })
+        .catch(() => { notice.textContent = '话术文件读取失败，请检查 UTF-8 编码与大小。'; });
+      return;
+    }
     if (target.id === 'task-recurrence') {
       const daily = target.value === 'daily';
       for (const [selector, hide] of [['#task-once', daily], ['#task-daily', !daily]] as const) {
@@ -418,6 +534,7 @@ export function taskViews(main: HTMLElement, expired: () => void) {
       if (due) { due.hidden = daily; due.querySelector('input')!.disabled = daily; }
       const title = daily ? '创建每日计划' : '创建执行单';
       main.querySelector('#task-create-title')!.textContent = title;
+      main.querySelector('.breadcrumbs [aria-current="page"]')!.textContent = title;
       target.form!.querySelector('button[type="submit"]')!.textContent = title;
     } else if (target.id === 'task-attempt' && view.detail) {
       view.selectedClaim = target.value || undefined;
@@ -472,7 +589,10 @@ export function taskViews(main: HTMLElement, expired: () => void) {
       state.creating = true; submit.disabled = true;
       try {
         await renameTemplate(state.client, state.template.id, name);
-        if (view === state) { state.catalog = undefined; state.template = undefined; void refresh(); }
+        if (view === state) {
+          form.closest('details')!.open = false;
+          state.catalog = undefined; state.template = undefined; void refresh();
+        }
       } catch (error) {
         if (state !== view) return;
         if (error instanceof ApiFailure && error.status === 401) expired();
@@ -488,9 +608,13 @@ export function taskViews(main: HTMLElement, expired: () => void) {
       const fields = { name: String(data.get('name') ?? '').trim(), objective: String(data.get('objective') ?? '').trim(),
         account_id: String(data.get('account_id') ?? '') || null, allow_parallel: data.has('allow_parallel') };
       if (!fields.name || !fields.objective) { notice.textContent = '请填写项目名称与目标。'; return; }
+      state.creating = true;
+      if (state.template.id === 'xiaohongshu_leads') {
+        try { Object.assign(fields, { materials: await readMaterials(data, state.project) }); }
+        catch (error) { notice.textContent = (error as Error).message; state.creating = false; return; }
+      }
       const serialized = JSON.stringify(fields);
       if (state.input?.serialized !== serialized) state.input = { key: crypto.randomUUID(), serialized };
-      state.creating = true;
       const button = form.querySelector<HTMLButtonElement>('[type="submit"]')!;
       button.disabled = true;
       try {
@@ -567,6 +691,23 @@ export function taskViews(main: HTMLElement, expired: () => void) {
   main.addEventListener('click', event => {
     const button = (event.target as Element).closest('button'), state = view;
     if (!button || !state) return;
+    if (button.hasAttribute('data-register-account') && state.catalog) {
+      const label = main.querySelector<HTMLInputElement>('#account-label')!.value.trim();
+      const device = main.querySelector<HTMLSelectElement>('#account-device')!;
+      const select = main.querySelector<HTMLSelectElement>('#project-account')!;
+      const notice = main.querySelector('[role="alert"]')!;
+      if (!label || !device.value) { notice.textContent = '请填写账号别名并选择设备。'; return; }
+      button.disabled = true;
+      void registerXhsAccount(state.client, label, device.value).then(account => {
+        if (![...select.options].some(o => o.value === account.id)) {
+          select.add(new Option(account.label + ' · ' + device.selectedOptions[0]!.text + ' · 待绑定', account.id));
+        }
+        select.value = account.id;
+        notice.textContent = '';
+        if (state !== view) return;
+        main.querySelector('#account-binding')!.textContent = '已选用 ' + account.label + '，请在对应 DSH 的 Beacon 面板同步账号并绑定 Profile。';
+      }).catch(error => { notice.textContent = errorText(error); }).finally(() => { button.disabled = false; });
+    }
     if (button.hasAttribute('data-task-retry')) void refresh();
     if (button.dataset.taskPage === 'next' && state.next && !state.reading) { state.before.push(state.next); void refresh(); }
     if (button.dataset.taskPage === 'prev' && !state.reading) { state.before.pop(); void refresh(); }
@@ -594,7 +735,10 @@ export function taskViews(main: HTMLElement, expired: () => void) {
   async function restoreTemplateName(state: View, id: string) {
     try {
       await renameTemplate(state.client, id, null);
-      if (state === view) { state.catalog = undefined; state.template = undefined; void refresh(); }
+      if (state === view) {
+        main.querySelector('#template-editor')?.removeAttribute('open');
+        state.catalog = undefined; state.template = undefined; void refresh();
+      }
     } catch (error) {
       if (state !== view) return;
       if (error instanceof ApiFailure && error.status === 401) { expired(); return; }
@@ -661,4 +805,24 @@ export function taskViews(main: HTMLElement, expired: () => void) {
     }
   }
   return { open, leave, refresh };
+}
+
+export function renderAccountDirectory(accounts: TaskCatalog['accounts'], devices: Device[], projects: Project[]) {
+  const rows = accounts.map(account => {
+    const device = devices.find(d => d.id === account.executor_id);
+    const status = account.status === 'login_expired' ? '登录失效' : account.status === 'disabled' ? '已停用'
+      : device?.account_ids?.includes(account.id) ? '已绑定' : '待绑定';
+    const links = projects.filter(p => p.account_id === account.id)
+      .map(p => `<a href="${projectLink(p.id)}">${esc(p.name)}</a>`).join(' · ');
+    return `<tr><td data-label="账号">${esc(account.label)}</td>
+      <td data-label="站点">${account.site_id === 'xiaohongshu' ? '小红书' : esc(account.site_id)}</td>
+      <td data-label="执行器">${device ? esc(device.name) + (device.status === 'offline' ? ' · 离线' : '') : '未连接'}</td>
+      <td data-label="状态">${status}${account.site_id === 'xiaohongshu' && account.status === 'login_expired'
+        ? ` <button type="button" class="btn sm" data-restore-account="${esc(account.id)}">已重新登录，恢复</button>` : ''}</td><td data-label="关联项目">${links || '—'}</td></tr>`;
+  }).join('');
+  return `<section class="page secondary-page"><header class="page-head"><div><h1>账号</h1>
+    <p class="sub">账号在中台登记，登录与 Profile 绑定在对应的 DSH 上完成。</p></div>
+    <a class="btn primary" href="#tasks/template/xiaohongshu_leads/project">登记小红书账号并建项目</a></header>
+    <div class="panel task-table">${rows ? `<table class="tbl stack-table"><thead><tr><th>账号</th><th>站点</th><th>执行器</th><th>绑定状态</th><th>关联项目</th></tr></thead>
+    <tbody>${rows}</tbody></table>` : '<div class="empty">尚未登记站点账号</div>'}</div></section>`;
 }

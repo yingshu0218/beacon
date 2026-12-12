@@ -139,7 +139,9 @@ function renderRiskBranch(branch: PostingTiming, stopped: boolean) {
   </article></div>`;
 }
 
-export function renderActionFlow(nodes: ActionNode[], empty: string, options?: { posting?: Pick<PostingProgress, 'decision' | 'job' | 'timings'> }) {
+export function renderActionFlow(nodes: ActionNode[], empty: string, options?: {
+  posting?: Pick<PostingProgress, 'decision' | 'job' | 'timings'>; showProgress?: boolean;
+}) {
   if (!nodes.length) return `<div class="empty"><div class="t">${esc(empty)}</div></div>`;
   const completed = nodes.filter(node => node.status === 'completed').length;
   const known = nodes.filter(node => node.status !== 'unreported').length;
@@ -151,8 +153,9 @@ export function renderActionFlow(nodes: ActionNode[], empty: string, options?: {
   const current = active.length ? active.map(node => node.label).join('、') : blockingRisk ? '遇到风控' : last?.label;
   const progressTitle = posting ? posting.decision === 'done' ? '任务已完成' : nodes.at(-1)?.status === 'completed' ? '岗位已上架' : '关键节点进度'
     : completed === nodes.length ? '流程已完成' : '步骤进度';
+  const showProgress = options?.showProgress !== false;
   const summary = current ? `<div><span>${active.length ? '当前节点' : '停在节点'}</span><strong>${esc(current)}</strong></div>`
-    : `<div><strong>${progressTitle}</strong></div>`;
+    : showProgress ? `<div><strong>${progressTitle}</strong></div>` : '';
   const position = current ? `<button class="btn sm" type="button" data-flow-locate>定位${active.length ? '当前' : '停止'}节点</button>` : '';
   const cards = nodes.map((node, index) => {
     const connector = index ? `<span class="flow-link" data-state="${nodes[index - 1]!.status}" aria-hidden="true"></span>` : '';
@@ -169,11 +172,12 @@ export function renderActionFlow(nodes: ActionNode[], empty: string, options?: {
         ${stamps ? `<div class="step-stamps">${stamps}</div>` : ''}
       </article></div>${node.riskBranch ? renderRiskBranch(node.riskBranch, node.riskBranch === blockingRisk) : ''}</li>`;
   }).join('');
-  return `<section class="flow" aria-label="动作流">
-    <div class="flow-overview">${summary}${job ? `<div class="posting-job"><strong>已上架 ${job.completed}${job.total === undefined ? '' : ' / ' + job.total} 个岗位</strong>
-      ${job.completed < job.position ? `<span>当前第 ${job.position} 个岗位</span>` : ''}</div>` : known ? `<div class="flow-progress">
+  const progress = job ? `<div class="posting-job"><strong>已上架 ${job.completed}${job.total === undefined ? '' : ' / ' + job.total} 个岗位</strong>
+      ${job.completed < job.position ? `<span>当前第 ${job.position} 个岗位</span>` : ''}</div>` : showProgress && known ? `<div class="flow-progress">
       <progress aria-label="已完成动作" max="${known}" value="${completed}"></progress>
-      <span>${completed} / ${known} 已完成${known < nodes.length ? '（可追踪节点）' : ''}</span></div>` : ''}${position}</div>
+      <span>${completed} / ${known} 已完成${known < nodes.length ? '（可追踪节点）' : ''}</span></div>` : '';
+  return `<section class="flow" aria-label="动作流">
+    ${summary || progress ? `<div class="flow-overview">${summary}${progress}${position}</div>` : ''}
     <div class="flow-canvas" tabindex="0" role="region" aria-label="横向动作画布"><div class="flow-graph">
       <ol class="flow-nodes">${cards}</ol>${posting ? renderPostingBranches(posting) : ''}
     </div></div>

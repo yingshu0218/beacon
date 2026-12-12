@@ -1,0 +1,133 @@
+{
+  "name": "xhs-actions",
+  "version": 1,
+  "host": "www.xiaohongshu.com",
+  "purpose": "小红书评论场景的站点动作：每个动作可独立调用，成功/失败都有结构化判据。",
+  "principle": "一个动作 = 一个肉眼可观察的页面操作；点击和输入只走 vendor/human.js 的拟人通道，写动作必须回读。",
+  "reuse": {
+    "pointer": "vendor/human.js humanClickLocator / humanMove",
+    "delay": "vendor/human.js humanDelay",
+    "locator": "vendor/locate.js resolve",
+    "timing": "vendor/xhs-human.json",
+    "pattern": "vendor/chat-flow.js 的 space 生命周期与单 op 输出"
+  },
+  "actions": [
+    {
+      "id": "open",
+      "group": "navigate",
+      "summary": "打开指定 URL",
+      "params": ["url"],
+      "pass": "页面已导航到目标 URL 且 document 可用",
+      "impl": "open"
+    },
+    {
+      "id": "reload",
+      "group": "navigate",
+      "summary": "刷新当前页，用于疑似临时网络失败后的恢复",
+      "params": [],
+      "pass": "reload 完成且页面可读",
+      "impl": "reload"
+    },
+    {
+      "id": "recover",
+      "group": "navigate",
+      "summary": "页面疑似临时故障时刷新 1–2 次并重新判断登录/风控",
+      "params": ["attempts?"],
+      "pass": "刷新后页面可读、已登录且无验证码；否则返回对应失败码",
+      "impl": "recover"
+    },
+    {
+      "id": "search",
+      "group": "navigate",
+      "summary": "在发现页搜索关键词并等到结果卡片出现",
+      "params": ["keyword", "tab?"],
+      "pass": "URL 进入 search_result，且 section.note-item 可见",
+      "impl": "search"
+    },
+    {
+      "id": "list_notes",
+      "group": "read",
+      "summary": "读取当前结果页的笔记卡片",
+      "params": ["max?"],
+      "pass": "返回 note_id / href / title / author / likes",
+      "impl": "list_notes"
+    },
+    {
+      "id": "open_note",
+      "group": "navigate",
+      "summary": "用卡片 href 打开笔记详情",
+      "params": ["href"],
+      "pass": "#noteContainer 或 .note-content 可见，标题可读",
+      "impl": "open_note"
+    },
+    {
+      "id": "read_note",
+      "group": "read",
+      "summary": "读取笔记标题、正文、话题、作者、发布时间和互动数",
+      "params": [],
+      "pass": "笔记容器存在且标题/作者可读",
+      "impl": "read_note"
+    },
+    {
+      "id": "read_comments",
+      "group": "read",
+      "summary": "读取评论区（含已展开的子评论）",
+      "params": ["max?"],
+      "pass": "返回评论列表、总数，以及是否有我方回复",
+      "impl": "read_comments"
+    },
+    {
+      "id": "expand_replies",
+      "group": "pointer",
+      "summary": "点回复数字展开某条评论的子评论",
+      "params": ["comment_id"],
+      "pass": "该评论下出现 .comment-item-sub",
+      "impl": "expand_replies"
+    },
+    {
+      "id": "reply_comment",
+      "group": "input",
+      "summary": "在指定评论下回复留言；armed=false 时只准备并取消",
+      "params": ["comment_id", "nickname?", "text", "armed"],
+      "pass": "回复条目标/引用一致，输入回读一致；armed 时回读到自己的子评论",
+      "impl": "reply_comment"
+    },
+    {
+      "id": "cancel_reply",
+      "group": "input",
+      "summary": "取消当前回复条，清空草稿",
+      "params": [],
+      "pass": ".engage-bar.active 消失",
+      "impl": "cancel_reply"
+    },
+    {
+      "id": "scroll",
+      "group": "pointer",
+      "summary": "用滚轮分段滚动当前页",
+      "params": ["by?", "steps?"],
+      "pass": "滚轮事件已下发且页面位置变化",
+      "impl": "scroll"
+    },
+    {
+      "id": "screenshot",
+      "group": "read",
+      "summary": "截图取证",
+      "params": ["path", "fullPage?"],
+      "pass": "文件已写入指定绝对路径",
+      "impl": "screenshot"
+    },
+    {
+      "id": "check",
+      "group": "read",
+      "summary": "检查登录态、验证码、频控、笔记状态，并解析自己的昵称",
+      "params": ["selfName?"],
+      "pass": "返回 loggedIn 与 selfName；异常返回对应失败码",
+      "impl": "check"
+    }
+  ],
+  "notActions": {
+    "展开与回复": "数字是展开子评论，图标才是进入回复；动作层已分开绑定",
+    "登录/验证码": "只检测和停下，不自动过验证",
+    "私信": "桌面 Web 无主动私信入口，不在本目录内"
+  }
+}

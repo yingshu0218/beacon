@@ -176,6 +176,7 @@ export async function initializeSchema(db: Knex.Transaction) {
   if (!await db.schema.hasColumn('artifacts', 'upload_key')) await db.schema.alterTable('artifacts', uploadRequests);
   if (!await db.schema.hasColumn('executors', 'native_registration')) await db.schema.alterTable('executors', nativeRegistration);
   if (!await db.schema.hasColumn('tasks', 'target_executor_id')) await db.schema.alterTable('tasks', assignment);
+  if (!await db.schema.hasColumn('projects', 'materials')) await db.schema.alterTable('projects', t => t.text('materials').nullable());
   if (!await db.schema.hasColumn('tasks', 'project_id')) await db.schema.alterTable('tasks', executionProject);
   if (!await db.schema.hasColumn('tasks', 'planned_at')) await db.schema.alterTable('tasks', executionPlanning);
   if (!await db.schema.hasColumn('tasks', 'step_waits')) await db.schema.alterTable('tasks', t => t.text('step_waits').nullable());

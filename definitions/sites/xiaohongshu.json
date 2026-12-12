@@ -1,7 +1,7 @@
 {
   "id": "xiaohongshu",
   "max_concurrency_per_account": 1,
-  "max_tasks_per_hour": 0,
+  "max_tasks_per_hour": 12,
   "min_interval_seconds": 0,
-  "notes": "站点占位。实际执行规则待确认。"
+  "notes": "按项目绑定的本机账号执行。登录失效、验证或限流时转人工。"
 }

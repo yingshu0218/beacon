@@ -30,7 +30,7 @@ async function setup(t: TestContext) {
     }
     return { call, value, transport };
   }
-  async function request(method: 'GET' | 'POST' | 'PATCH', route: string, payload?: Record<string, unknown>, token = f.a.admin_token) {
+  async function request(method: 'GET' | 'POST' | 'PATCH' | 'PUT', route: string, payload?: Record<string, unknown>, token = f.a.admin_token) {
     return app.inject({ method, url: '/api/v1/' + route, payload, headers: bearer(token) });
   }
   const newProject = (extra: Record<string, unknown> = {}) => request('POST', 'projects', {
@@ -39,13 +39,13 @@ async function setup(t: TestContext) {
   return { ...f, accounts, connect, request, newProject };
 }
 
-test('工作空间导入按客户和模板去重，五个占位任务可建项目并拒绝执行', async t => {
+test('工作空间导入按客户和模板去重，小红书评论模板已启用，其余四个占位任务可建项目并拒绝执行', async t => {
   const f = await setup(t);
   const agent = await f.connect(f.a.admin_token, true);
   const base = { name: '项目一', objective: '目标一', idempotency_key: randomUUID(), source_key: 'a'.repeat(64) };
   const catalog = await agent.value('beacon_list_templates', { include_drafts: true });
   const drafts = catalog.templates.filter((r: { draft?: boolean }) => r.draft);
-  assert.deepEqual(drafts.map((r: { name: string }) => r.name).sort(), ['小红书互关', '小红书获客', '抖音互关', '抖音获客', '猎头招聘'].sort());
+  assert.deepEqual(drafts.map((r: { name: string }) => r.name).sort(), ['小红书互关', '抖音互关', '抖音获客', '猎头招聘'].sort());
   const selected = drafts[0].id;
   const first = (await agent.value('beacon_import_project', { ...base, task_type_id: selected })).project;
   const second = (await agent.value('beacon_import_project', { ...base, task_type_id: selected,
@@ -194,4 +194,75 @@ test('上架区间在中台换算，重报稳定，前后矛盾和执行器自�
   assert.equal(received.timeline, undefined);
   assert.deepEqual(received.timings, [{ node: 'prepare', duration_ms: 2000 }, { node: 'browser', duration_ms: 9000 },
     { node: 'risk', duration_ms: 12_000 }, { node: 'posted', duration_ms: 3000 }, { node: 'next', duration_ms: 0 }]);
+});
+
+test('小红书共用动作模板，跨项目锁定资料和账号，按登记领取且不暴露资料给其他客户', async t => {
+  const f = await setup(t);
+  const worker = await f.connect(f.worker.token);
+  const task_type_id = 'xiaohongshu_leads';
+  const reg = (account_ids: string[]) => worker.value('beacon_register', {
+    plugin_id: 'beacon.dsh', protocol_version: 1, plugin_version: '1.30.0', account_ids, max_concurrency: null, platform: 'win32', arch: 'x64', script_api: 1,
+    supported_task_types: [{ id: task_type_id, version: 2, ready: true }],
+  });
+  const { executor_id } = await reg([]);
+  const ids: string[] = [];
+  const materials = (tag: string) => ({ keywords: [tag], references: [{ name: '指南.md', text: tag }], talk_tracks: ['话术' + tag] });
+  for (const tag of ['甲','乙']) {
+    const body = { label: tag, executor_id, site_id: 'xiaohongshu' };
+    const made = await f.request('POST','accounts',body);
+    assert.equal(made.statusCode,201,made.body);
+    ids.push(made.json().account.id);
+    assert.equal((await f.request('POST','accounts',body)).json().account.id,ids.at(-1));
+    assert.equal((await f.request('POST','accounts',body,f.b.admin_token)).statusCode,404);
+  }
+  assert.notEqual(ids[0],ids[1]);
+  await reg(ids);
+  assert.deepEqual((await worker.value("beacon_account_list")).accounts.map((a: {id:string}) => a.id).sort(), [...ids].sort());
+  const another = await f.connect(f.a.workers[1]!.token);
+  assert.deepEqual((await another.value("beacon_account_list")).accounts, []);
+  assert.equal((await f.request('POST','scripts',{name:'xiaohongshu-leads',version:1,platform:'any',entry:'xhs-flow.js',api_version:1,source:'// test'})).statusCode,201);
+  const binding = await f.request('PUT','task-types/'+task_type_id+'/scripts',{task_type_version:2,script_name:'xiaohongshu-leads',api_version:1});
+  assert.equal(binding.statusCode,200,binding.body);
+  const base = {client_id:f.a.id,task_type_id,task_name:'验证',target_executor_id:executor_id};
+  assert.equal((await f.request('POST','tasks',{...base,idempotency_key:randomUUID()})).statusCode,422);
+  assert.equal((await f.newProject({materials:materials('无效')})).statusCode,422);
+  for (const [i,tag] of ['甲','乙'].entries()) {
+    const response = await f.newProject({task_type_id,name:tag,objective:tag,account_id:ids[i],materials:materials(tag)});
+    assert.equal(response.statusCode,201,response.body);
+    const project_id = response.json().project.id;
+    assert.equal((await f.request('GET','projects/'+project_id,undefined,f.b.admin_token)).statusCode,404);
+    const task = await f.request('POST','tasks',{...base,project_id,role_name:tag,idempotency_key:randomUUID()});
+    assert.equal(task.statusCode,201,task.body);
+    assert.equal((await f.request('PATCH','projects/'+project_id,{materials:materials('新版')})).statusCode,200);
+    assert.deepEqual((await f.request('GET','projects/'+project_id)).json().project.materials,materials('新版'));
+    assert.equal((await f.request('POST','tasks/'+task.json().task_id+'/dispatch',{})).statusCode,200);
+  }
+  assert.doesNotMatch((await f.request('GET','projects')).body,/话术新版/);
+  for (const [i,tag] of ['甲','乙'].entries()) {
+    const { task } = await worker.value('beacon_claim',{mode:'automatic',request_id:randomUUID(),available_account_ids:[ids[i]],allow_unbound:false});
+    assert.equal(task.account.id,ids[i]);
+    assert.deepEqual(task.params.materials,materials(tag));
+    assert.equal(task.params.objective,tag);
+    assert.equal(task.script.name,'xiaohongshu-leads');
+    const owner = { task_id:task.id, claim_id:task.claim_id };
+    assert.equal((await worker.value('beacon_script_get',owner)).source,'// test');
+    for (const step of task.definition.workflow) {
+      await worker.value('beacon_step',{ ...owner, step_id:step.id, status:'running' });
+      await worker.value('beacon_step',{ ...owner, step_id:step.id, status:'completed' });
+    }
+    await worker.value('beacon_complete',{ ...owner, outcome:'succeeded',
+      result:{completed_count:0,completed_unit:'条评论',dry_run:true} });
+    assert.equal((await f.request('GET','tasks/'+task.id)).json().task.status,'succeeded');
+  }
+});
+
+test('账号恢复限本客户和小红书站点，重放保持幂等', async t => {
+  const f = await setup(t);
+  const worker = await f.connect(f.worker.token);
+  const { executor_id } = await worker.value('beacon_register',{plugin_version:'1.30.0',supported_task_types:[]});
+  const made = await f.request('POST','accounts',{site_id:'xiaohongshu',label:'甲',executor_id});
+  const path = 'accounts/'+made.json().account.id;
+  assert.equal((await f.request('PATCH',path,{status:'active'},f.b.admin_token)).statusCode,404);
+  assert.equal((await f.request('PATCH','accounts/'+f.accounts[0]!.id,{status:'active'})).statusCode,404);
+  for (let i=0;i<2;i++) assert.equal((await f.request('PATCH',path,{status:'active'})).json().account.status,'active');
 });

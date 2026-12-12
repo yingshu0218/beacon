@@ -157,6 +157,15 @@ export async function buildApp(config: Config, clock: () => Date = () => new Dat
       const { limit, before, status, task_type_id, project_id } = req.query;
       return service.list(admin(req), Number(limit ?? 50), before, status, task_type_id, project_id);
     });
+    app.post<{ Body: { site_id: 'xiaohongshu'; label: string; executor_id: string } }>(base + '/accounts', {
+      schema: { body: object({ site_id: { const: 'xiaohongshu' }, label: { ...string, maxLength: 120 }, executor_id: string }) },
+    }, async (req, reply) => {
+      const { created, account } = await service.registerAccount(admin(req), req.body);
+      return reply.code(created ? 201 : 200).send({ account });
+    });
+    app.patch<{ Params: { id: string } }>(base + '/accounts/:id', {
+      schema: { body: object({ status: { const: 'active' } }) },
+    }, async req => service.restoreAccount(admin(req), req.params.id));
     app.get(base + '/task-catalog', async (req, reply) => {
       reply.header('Cache-Control', 'no-store');
       return service.catalog(admin(req));

@@ -11,7 +11,7 @@ import type { NativeCenter } from './runner.ts';
 const uri = 'beacon://queue';
 const owner = (task: Claim) => ({ task_id: task.id, claim_id: task.claim_id });
 const timeout = 12_000;
-export const pluginVersion = '1.29.1';
+export const pluginVersion = '1.30.0';
 /** Bounded retry budget for one call: rides out a short link loss instead of dropping the write. */
 export const retryPolicy = { attempts: 4, baseDelayMs: 400, factor: 3, maxDelayMs: 3_000 } as const;
 export interface RetryOption { attempts?: number; baseDelayMs?: number }
@@ -158,6 +158,9 @@ export class BeaconMcpClient implements NativeCenter {
     return this.call<{ source: string; sha256: string }>('beacon_script_get', owner(task), signal);
   }
   /* 运营数据下发：与任务无关，按 client 取 */
+  assignedAccounts(signal: AbortSignal) {
+    return this.call<{ accounts: { id: string; label: string; status: string }[] }>('beacon_account_list', {}, signal);
+  }
   contentList(signal: AbortSignal) {
     return this.call<{ contents: { name: string; version: number; sha256: string; updated_at?: string }[] }>(
       'beacon_content_list', {}, signal);

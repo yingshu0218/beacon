@@ -1,4 +1,5 @@
 import type { BoardItem, DailyPlan, Device, ExecutionBoard, ScheduledTask, TaskStatus } from './api.ts';
+import { breadcrumbs } from './secondary.ts';
 
 const esc = (value: string) => value.replace(/[&<>"']/g, char =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
@@ -76,15 +77,17 @@ export function renderDailyPlans(plans: DailyPlan[], devices: Device[]) {
   const rows = plans.map(plan => {
     const name = devices.find(device => device.id === plan.assignment.target_executor_id)?.name ?? '执行器暂不可用';
     const window = plan.jitter_seconds ? ` · 最多延后 ${plan.jitter_seconds} 秒` : '';
-    return `<div class="schedule-draft"><div><strong>${esc(plan.assignment.task_name)}</strong>
-      <p class="sub">${esc(name)} · 每天 ${esc(plan.local_time)} · ${esc(plan.time_zone)}${window} · ${plan.enabled ? '已启用' : '已暂停'}</p></div>
-      <button type="button" class="btn sm" data-daily-plan="${esc(plan.id)}" data-enable="${!plan.enabled}">${plan.enabled ? '暂停' : '启用'}</button>
-    </div>`;
+    return `<tr><th scope="row"><strong>${esc(plan.assignment.task_name)}</strong><span class="task-id">${esc(name)}</span></th>
+      <td data-label="执行时间" class="readout">${esc(plan.local_time)} · ${esc(plan.time_zone)}${window}</td>
+      <td data-label="状态"><span class="task-badge" data-state="${plan.enabled ? 'succeeded' : 'pending'}"><i></i>${plan.enabled ? '已启用' : '已暂停'}</span></td>
+      <td><button type="button" class="btn sm" data-daily-plan="${esc(plan.id)}" data-enable="${!plan.enabled}">${plan.enabled ? '暂停' : '启用'}</button></td></tr>`;
   }).join('');
-  return `<section class="board-section"><div class="section-title"><h2>每日计划</h2>
-    <a class="btn sm" href="#tasks/new/daily">创建每日计划</a></div>
-    <p class="sub">暂停后停止生成新单。已下发的执行单在执行看板中查看。</p>
-    <div class="panel">${rows || empty('还没有每日计划。')}</div><p role="alert" class="notice" id="daily-plans-error"></p></section>`;
+  return `<section class="panel daily-plan-panel"><div class="secondary-toolbar"><div><h2 id="daily-plan-title">每日计划</h2>
+    <p class="sub">暂停后停止生成新单。已下发的执行单在执行看板中查看。</p></div>
+    <a class="btn" href="#tasks/new/daily">创建每日计划</a></div>
+    ${rows ? `<div class="task-table"><table class="tbl stack-table" aria-labelledby="daily-plan-title"><thead><tr>
+      <th>计划名称</th><th>执行时间</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    : '<div class="empty">还没有每日计划。</div>'}<p role="alert" class="notice" id="daily-plans-error"></p></section>`;
 }
 
 export function renderSchedule(board: ExecutionBoard, devices: Device[], day: Date, plans: DailyPlan[] = []) {
@@ -93,25 +96,29 @@ export function renderSchedule(board: ExecutionBoard, devices: Device[], day: Da
   const rows = devices.map(device => {
     const tasks = awaiting.get(device.id) ?? [];
     const planned = published.get(device.id) ?? [];
-    return `<section class="panel schedule-device"><header><h2>${esc(device.name)}</h2>
+    return `<section class="schedule-device"><header><h3>${esc(device.name)}</h3>
       <span class="task-badge" data-state="${device.status === 'online' ? 'succeeded' : 'pending'}"><i></i>${device.status === 'online' ? '在线' : '离线'}</span></header>
-      ${planned.length ? `<ul class="schedule-published" aria-label="今日已下发">${planned.map(task =>
-        `<li>${clock(task.planned_at)} <a href="#tasks/${encodeURIComponent(task.id)}">${esc(task.task_name)}</a></li>`).join('')}</ul>` : ''}
-      ${tasks.length ? `<div class="schedule-drafts">${tasks.map(task => `<div class="schedule-draft">
+      ${tasks.length ? `<div class="schedule-columns"><span>待安排</span><span>计划执行时间</span></div>
+        <div class="schedule-drafts">${tasks.map(task => `<div class="schedule-draft">
         <div><a class="task-row-link" href="#tasks/${encodeURIComponent(task.id)}">${esc(task.task_name)}</a>
         ${task.project_name ? `<span class="task-id">${esc(task.project_name)}</span>` : ''}</div>
         <input type="time" class="input" step="60" data-schedule-task="${esc(task.id)}" aria-label="${esc(task.task_name)}的执行时间"></div>`).join('')}</div>`
-        : '<p class="sub schedule-empty">没有待安排的执行单。</p>'}</section>`;
+        : '<p class="sub schedule-empty">没有待安排的执行单。</p>'}
+      ${planned.length ? `<section class="schedule-sent"><h4>今日已下发</h4><ul class="schedule-published">${planned.map(task =>
+        `<li><a href="#tasks/${encodeURIComponent(task.id)}">${esc(task.task_name)}</a>${clock(task.planned_at)}</li>`).join('')}</ul></section>` : ''}</section>`;
   }).join('');
-  return `<section class="page schedule-page"><a class="task-back" href="#execution-board">‹ 返回任务执行看板</a>
+  return `<section class="page schedule-page secondary-page">${breadcrumbs([{ label: '任务执行看板', href: '#execution-board' }], '今日任务编排')}
     <header class="page-head"><div><h1>今日任务编排</h1>
     <p class="sub">${dateFormat.format(day)} · ${esc(Intl.DateTimeFormat().resolvedOptions().timeZone)}</p></div>
     <div class="right"><a class="btn" href="#tasks/new">创建待排班任务</a></div></header>
-    <form id="execution-schedule"><p class="sub">给需要下发的执行单填写时间。未填写时间的执行单继续待安排。</p>
-    <div class="schedule-grid">${rows || empty('当前没有已登记的 AI 员工。')}</div>
-    <p role="alert" class="notice" id="execution-schedule-error"></p>
-    <div class="schedule-footer"><span id="schedule-selection" class="sub">已安排 0 单</span>
-      <button type="submit" class="btn primary" disabled>下发今日计划</button></div></form>
+    <form id="execution-schedule" class="secondary-columns">
+    <section class="panel schedule-planner"><div class="secondary-toolbar"><div><h2>按设备编排</h2>
+    <p class="sub">给需要下发的执行单填写时间。未填写时间的执行单继续待安排。</p></div></div>
+    <div class="schedule-grid">${rows || '<div class="empty">当前没有已登记的 AI 员工。</div>'}</div></section>
+    <aside class="panel schedule-review"><div class="secondary-toolbar"><h2>下发今日计划</h2></div>
+      <div class="schedule-footer"><span id="schedule-selection" role="status">已安排 0 单</span>
+      <p role="alert" class="notice" id="execution-schedule-error"></p>
+      <button type="submit" class="btn primary" disabled>下发今日计划</button></div></aside></form>
     <div id="daily-plans">${renderDailyPlans(plans, devices)}</div></section>`;
 }
 

@@ -1,0 +1,61 @@
+{
+  "name": "xhs-human",
+  "version": 1,
+  "basedOn": "human.js",
+  "notes": "小红书的拟人节奏与恢复预算。profiles 只覆盖 human.js 的间隔字段，轨迹/落点/按住时长仍用默认值；动作层读取本文件，不把数字散落在代码里。",
+  "profiles": {
+    "browse": {
+      "delayMedianMs": 5000,
+      "delaySigma": 0.35,
+      "delayMinMs": 3000,
+      "delayMaxMs": 8000,
+      "delayTailChance": 0.02,
+      "delayTailFactor": [3, 5],
+      "delayTailCapMs": 120000
+    },
+    "act": {
+      "delayMedianMs": 20000,
+      "delaySigma": 0.4,
+      "delayMinMs": 8000,
+      "delayMaxMs": 45000,
+      "delayTailChance": 0.02,
+      "delayTailFactor": [3, 5],
+      "delayTailCapMs": 120000
+    }
+  },
+  "dwellMs": {
+    "card": [1000, 3000],
+    "note": [15000, 45000],
+    "commentSegment": [1000, 2000],
+    "beforeSend": [1000, 3000],
+    "afterSend": [3000, 10000]
+  },
+  "runBudget": {
+    "maxDurationMs": 900000,
+    "maxOps": 40,
+    "maxWrites": 10,
+    "maxConsecutiveFailures": 3,
+    "stopFile": "STOP"
+  },
+  "recovery": {
+    "reloadMax": 2,
+    "reloadGapMs": [5000, 15000],
+    "incidentBudgetMs": 60000,
+    "incidentsPerTask": 3,
+    "onNetwork": "reload_then_continue",
+    "onCaptcha": "reload_once_then_stop",
+    "onLogin": "reload_once_then_stop",
+    "onRateLimit": "stop_no_reload",
+    "onSelectorMissing": "reload_once_then_stop"
+  },
+  "limits": {
+    "searchesPerHour": 10,
+    "noteOpensPerHour": 30,
+    "searchesPerDay": 60,
+    "noteOpensPerDay": 150,
+    "repliesPerDay": 10,
+    "repliesPerNote": 2,
+    "sameUserDays": 30,
+    "quietHours": ["23:00", "08:00"]
+  }
+}

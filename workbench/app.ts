@@ -1,10 +1,11 @@
-import { pluginStatus, approveDevice, publishRelease, loadDeviceManagement, type DeviceManagement, ApiFailure, endSession, loadExecutorOverview, readSession, type Device, type ExecutorOverview, type WebSession } from './api.ts';
-import { taskViews } from './tasks.ts';
+import { restoreXhsAccount, loadTaskCatalog, loadProjects, pluginStatus, approveDevice, publishRelease, loadDeviceManagement, type DeviceManagement, ApiFailure, endSession, loadExecutorOverview, readSession, type Device, type ExecutorOverview, type WebSession } from './api.ts';
+import { renderAccountDirectory, taskViews } from './tasks.ts';
 import { pluginInstallInstruction } from './plugin-install.ts';
 import { browserStatus, renderOverview } from './overview.ts';
+import { breadcrumbs } from './secondary.ts';
 import { legacyPostingNodes, locateFlowStep, observationActionNodes, postingNodes, refreshActionClocks, renderActionDetails, renderActionFlow, tracedActionNodes } from './action-flow.ts';
 
-const titles: Record<string, string> = { overview: '总览', waiting: '待处理', tasks: '任务', 'execution-board': '任务执行看板', clients: '客户',
+const titles: Record<string, string> = { overview: '总览', waiting: '待处理', tasks: '任务模板', 'execution-board': '任务执行看板', clients: '客户',
   employees: 'AI 员工', executors: '执行器', accounts: '账号', defs: '定义', client: '客户视图', screen: '大屏' };
 const main = document.querySelector<HTMLElement>('#main')!;
 const connection = document.querySelector<HTMLElement>('#connection')!;
@@ -140,7 +141,6 @@ function fleet(page: string, rows: Device[]) {
 function observedDetail(device: Device | undefined, requested?: string) {
   const observation = device?.presence?.observed_session;
   const label = observation?.title ?? 'DSH 动作流';
-  const status = observation?.status === 'running' ? '执行中' : observation ? '当前空闲' : '等待同步';
   const runs = observation?.action_runs ?? [];
   const selected = runs.find(run => run.run_id === requested);
   const history = observation?.posting_history ?? [];
@@ -152,22 +152,28 @@ function observedDetail(device: Device | undefined, requested?: string) {
     : run ? legacyPostingNodes(run, run === live) : observation ? observationActionNodes(observation.steps,
     observation.status === 'running' && !observation.historical_steps) : [];
   const runLabel = run ? observedRunStates[run.status] : '';
-  const runPicker = runs.length || history.length ? `<div class="observation-runs"><label class="task-filter">上架记录
-    <select class="input" data-observation-run><option value="" ${!selected && !historicalJob ? 'selected' : ''}>跟随最新运行</option>
+  const status = historicalJob ? '岗位已上架' : selected ? observedRunStates[selected.status]
+    : observation?.status === 'running' ? '执行中' : observation ? '当前空闲' : '等待同步';
+  const statusTone = { 执行中: 'running', 已完成: 'succeeded', 岗位已上架: 'succeeded', 失败: 'failed', 已中断: 'canceled', 当前空闲: 'pending', 等待同步: 'pending' }[status];
+  const runPicker = runs.length || history.length ? `<select class="input" data-observation-run aria-label="上架记录">
+    <option value="" ${!selected && !historicalJob ? 'selected' : ''}>跟随最新运行</option>
     ${history.map(row => `<option value="job-${row.job?.position}" ${historicalJob === row ? 'selected' : ''}>第 ${row.job?.position} 个岗位 · 已上架</option>`).reverse().join('')}
     ${runs.map((row, i) => `<option value="${escapeText(row.run_id)}" ${selected === row ? 'selected' : ''}>
-      第 ${i + 1} 次 · ${observedRunStates[row.status]}</option>`).reverse().join('')}</select></label>
-    ${run && !selected ? `<p class="observation-source">第 ${runs.indexOf(run) + 1} 次 · ${runLabel}</p>` : ''}</div>` : '';
-  return `<section class="page observation-detail" data-observation="${escapeText(device?.id ?? '')}" data-observation-record="${escapeText(run?.run_id ?? (historicalJob ? `job-${historicalJob.job?.position}` : ''))}">
-    <a class="task-back" href="#employees">‹ 返回 AI 员工</a>
-    <header class="page-head"><div><h1>${escapeText(label)}</h1>
-      <p class="sub">${escapeText(device?.name ?? '')} · DSH 观察 · ${status}</p></div></header>
-    ${runPicker || (observation?.historical_steps ? '<p class="observation-source">最近记录的步骤</p>' : '')}
-    ${renderActionFlow(nodes, '等待 DSH 上报步骤', posting || run ? { posting: posting ?? {} } : undefined)}
+      第 ${i + 1} 次 · ${observedRunStates[row.status]}</option>`).reverse().join('')}</select>` : '';
+  const source = run && !selected ? `第 ${runs.indexOf(run) + 1} 次 · ${runLabel}` : observation?.historical_steps ? '最近记录的步骤' : '';
+  return `<section class="page secondary-page observation-detail" data-observation="${escapeText(device?.id ?? '')}" data-observation-record="${escapeText(run?.run_id ?? (historicalJob ? `job-${historicalJob.job?.position}` : ''))}">
+    ${breadcrumbs([{label: 'AI 员工', href: '#employees'}], device?.name ?? 'DSH 观察')}
+    <header class="page-head"><div><h1>${escapeText(label)} <span class="task-badge" data-state="${statusTone}"><i></i>${status}</span></h1>
+      <p class="sub">DSH 观察${device ? ' · ' + escapeText(device.name) : ''}</p></div></header>
+    <section class="panel observation-panel"><div class="secondary-toolbar"><div><h2>运行记录</h2>
+    ${source ? `<p class="sub">${source}</p>` : ''}</div>${runPicker}</div>
+    ${renderActionFlow(nodes, '等待 DSH 上报步骤', posting || run ? { posting: posting ?? {} } : undefined)}</section>
     ${run ? renderActionDetails(tracedActionNodes(run, run === live)) : ''}</section>`;
 }
 
-function content(page: string, { executors: rows, connectorVersion, management }: ExecutorOverview) {
+function content(page: string, { executors: rows, connectorVersion, management, directory }: ExecutorOverview) {
+  if (page === 'accounts') return directory ? renderAccountDirectory(directory.accounts, rows, directory.projects)
+    : '<section class="page">正在读取账号…</section>';
   if (page === 'overview') return renderOverview(rows, new Date());
   if (page === 'executors') return executorTable(rows, connectorVersion, management);
   if (page === 'employees') {
@@ -176,7 +182,7 @@ function content(page: string, { executors: rows, connectorVersion, management }
   }
   if (['employees', 'client', 'screen'].includes(page)) return fleet(page, rows);
   const notes: Record<string, string> = { clients: '已获授权的工作台显示在页首，接入的设备可在 AI 员工页查看。',
-    accounts: '当前版本尚未接入站点账号列表。', defs: '当前版本从服务端定义文件加载任务类型和站点档案。' };
+    defs: '当前版本从服务端定义文件加载任务类型和站点档案。' };
   return '<section class="page">' + heading(titles[page]!, '当前客户工作台') + '<div class="panel">'
     + empty(titles[page]!, notes[page]!) + '</div></section>';
 }
@@ -284,6 +290,10 @@ async function refresh() {
   reading = version;
   try {
     const result = await loadExecutorOverview({ clientId });
+    if (version === generation && route() === 'accounts') {
+      const [catalog, projects] = await Promise.all([loadTaskCatalog(clientId), loadProjects(clientId)]);
+      result.directory = { accounts: catalog.accounts, projects };
+    }
     if (version === generation && route() === 'executors') result.management = await loadDeviceManagement(clientId);
     if (version !== generation) return;
     if (error || JSON.stringify(result) !== JSON.stringify(executorOverview)) {
@@ -354,6 +364,11 @@ main.addEventListener('click', event => {
   const button = (event.target as Element).closest('button');
   const selected = button?.dataset.filter;
   if (selected === 'all' || selected === 'online' || selected === 'offline') { filter = selected; render(); }
+  if (button?.dataset.restoreAccount) {
+    button.disabled = true;
+    void restoreXhsAccount(clientId, button.dataset.restoreAccount).then(refresh)
+      .catch(() => { button.disabled = false; window.alert('账号未恢复，请重新检查登录状态。'); });
+  }
   if (button?.id === 'retry') void refresh();
 });
 workspaceSelect.addEventListener('change', () => {
@@ -391,7 +406,7 @@ collapse.addEventListener('click', () => {
   showNavigation(app.dataset.nav !== 'expanded'); localStorage.setItem('bc.nav', app.dataset.nav!);
 });
 for (const key of ['bc.app', 'bc.route', 'bc.client', 'bc.logged']) localStorage.removeItem(key);
-window.addEventListener('hashchange', () => { filter = 'all'; render(); main.scrollTop = 0; });
+window.addEventListener('hashchange', () => { filter = 'all'; render(); main.scrollTop = 0; if (route() === 'accounts') void refresh(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { void refresh(); void tasks.refresh(); } });
 window.setInterval(() => { if (!document.hidden) void refresh(); }, 2000);
 window.setInterval(() => { if (!document.hidden) void tasks.refresh(); }, 2000);

@@ -1,3 +1,4 @@
+import { createXiaohongshuModule } from './xiaohongshu.ts';
 import { updateCheck } from './update-check.ts';
 import { scriptApiVersion } from './script-delivery.ts';
 import { deviceEnrollment } from './enrollment.ts';
@@ -94,6 +95,7 @@ interface Config {
   sessionPolicy?: 'follow' | 'fresh';
   maxConcurrency?: number | null;
   accountProfiles?: Record<string, { egoProfileId: string; liepinEntryUrl?: string }>;
+  xiaohongshu?: { armed?: boolean };
   observeSession?: SessionWatch;
   /** 诚猎通岗位上架的本机批次与脚本配置；缺省时该任务只登记、不可执行。 */
   posting?: unknown;
@@ -160,7 +162,9 @@ function dshSession(ctx: DshHost, sessionSettings: SessionSettings,
             /* 可重复调用的任务：每次调用做一个动作，把结果立刻交回模型；
              * 只有 finalOp 那一次的结果才作为整单完成结果。 */
             if (module.session.repeatable) {
+              if (result) return JSON.stringify(await result);
               const outcome = await execute(tool.signal, args);
+              if (outcome.outcome !== 'succeeded') result = Promise.resolve(outcome);
               if (module.session.finalOp && (args as { op?: string } | undefined)?.op === module.session.finalOp) {
                 result = Promise.resolve(outcome);
               }
@@ -307,6 +311,8 @@ export function apply(ctx: DshHost, config: Config) {
   const modules = new ModuleRegistry().register(createPostingModule({ config: posting }))
     .register(createScreeningModule({ config: screening, command }))
     .register(createChatModule({ config: chat, command }))
+    .register(createXiaohongshuModule({ command,
+      allowed: id => readyContext.xhsAccounts.includes(id), config: { stateDirectory, armed: config.xiaohongshu?.armed } }))
     .register(createTaskInventoryModule(join(stateDirectory, 'task-inventory')));
   const only = config.taskTypes;
   if (only !== undefined) {
@@ -318,12 +324,30 @@ export function apply(ctx: DshHost, config: Config) {
       }
     }
   }
+  const accountBindings = openTaskBindings(join(stateDirectory, 'account-profiles.json'));
+  let assignedAccounts: Awaited<ReturnType<BeaconMcpClient['assignedAccounts']>>['accounts'] = [];
+  let lastAccounts = 0;
+  let updatingBindings = false;
+  function reconcileAccounts() {
+    for (const id of accountIds) if (!config.accountProfiles?.[id]) delete accountProfiles[id];
+    for (const { id, status } of assignedAccounts) {
+      const profile = accountBindings.profile(id);
+      if (profile && status === 'active' && !config.accountProfiles?.[id]) accountProfiles[id] = { profile, entry: liepinEntryUrl };
+    }
+    accountIds.splice(0, accountIds.length, ...Object.keys(accountProfiles).sort());
+  }
   const readyContext = {
     get defaultProfile() { return defaultProfile; },
     taskProfile: (id: string) => bindings.profile(id),
+    get xhsAccounts() {
+      return assignedAccounts.filter(row => row.status === 'active' && accountProfiles[row.id]
+        && !assignedAccounts.some(other => other.id !== row.id && accountProfiles[other.id]?.profile === accountProfiles[row.id]?.profile))
+        .map(row => row.id);
+    },
     accounts: accountIds, entryUrl: liepinEntryUrl,
   };
   let supported = modules.supported(readyContext, only);
+  let reportedIds = JSON.stringify(accountIds);
   const enroll = deviceEnrollment(endpoint);
   /* 令牌来源优先级：面板里填的 > 环境变量/凭据服务 > 自动注册。
    * 面板值存在本机文件里，改完立即生效，不用重启插件。 */
@@ -343,6 +367,12 @@ export function apply(ctx: DshHost, config: Config) {
   const center = new BeaconMcpClient(endpoint, resolveToken, () => wake(), { plugin_id: 'beacon.dsh', protocol_version: 1, max_concurrency: maxConcurrency, account_ids: accountIds, step_waits: true,
     ...(platform ? { platform } : {}), arch: process.arch, script_api: scriptApiVersion,
     supported_task_types: supported });
+  async function refreshAccounts(signal: AbortSignal) {
+    const { accounts } = await center.assignedAccounts(signal);
+    assignedAccounts = accounts;
+    lastAccounts = Date.now();
+    reconcileAccounts();
+  }
   const managed = new Set<string>();
   const worker = new BeaconRunner(center, browser, dshSession(ctx, sessionSettings, resolveSessionDirectory, center, managed, taskModels), modules, { get defaultProfile() { return defaultProfile; }, liepinEntryUrl, accountProfiles, maxConcurrency, ...(only ? { taskTypes: only } : {}),
     taskProfile: taskId => bindings.profile(taskId),
@@ -418,6 +448,9 @@ export function apply(ctx: DshHost, config: Config) {
     ledgers: view.ledgers,
     content: view.content,
     accounts: accountIds,
+    xhsAccounts: assignedAccounts.map(row => ({ ...row, profile: accountProfiles[row.id]?.profile ?? '',
+      fixed: Boolean(config.accountProfiles?.[row.id]) })),
+    xhsArmed: config.xiaohongshu?.armed === true,
     maxConcurrency,
     ready: supported.some(type => type.ready),
     supported,
@@ -465,6 +498,7 @@ export function apply(ctx: DshHost, config: Config) {
     description: '用户明确说「领取 Beacon 下一单」时调用一次。返回任务编号，或提示设备忙、浏览器离线或无单。任务在专用会话执行。',
     async execute() {
       if (updates.state.paused) return '插件正在升级或等待重启，暂停领取。';
+      if (updatingBindings) return '正在同步账号，请稍后再领。';
       const result = await worker.take('manual');
       if (result.status === 'started') return '已领取 Beacon 任务 ' + result.task_id + '。任务已交给专用会话。';
       return { busy: '本机正在处理 Beacon 任务，请稍后再领。', empty: '当前没有可领取的 Beacon 任务。',
@@ -485,6 +519,36 @@ export function apply(ctx: DshHost, config: Config) {
         try {
           const request = JSON.parse((rawInput ?? '').trim() || '{}') as { op?: string };
           if (request.op === 'get_state') return { kind: 'success' as const, text: JSON.stringify(panelState()) };
+          if (request.op === 'refresh_accounts') {
+            await refreshAccounts(AbortSignal.timeout(12000));
+            return { kind: 'success' as const, text: JSON.stringify(panelState()) };
+          }
+          if (request.op === 'set_account_profile') {
+            if (updatingBindings || worker.activeCount) throw new Error('请等当前执行或绑定完成');
+            updatingBindings = true;
+            try {
+              const { id, profile } = request as { id?: string; profile?: string };
+              await refreshAccounts(AbortSignal.timeout(12000));
+              if (!id || !assignedAccounts.some(a => a.id === id && a.status === 'active') || config.accountProfiles?.[id]) {
+                throw new Error('此账号不能在本机面板绑定');
+              }
+              if (profile === '') await accountBindings.resetProfile(id);
+              else {
+                if (!validProfile(profile) || !(await probeProfiles(true)).profiles.includes(profile)) throw new Error('请选择可用的本机 Profile');
+                if (assignedAccounts.some(a => a.id !== id && accountProfiles[a.id]?.profile === profile)) {
+                  throw new Error('此 Profile 已绑定其他小红书账号');
+                }
+                await accountBindings.setProfile(id, profile);
+              }
+              reconcileAccounts();
+              const next = modules.supported(readyContext, only);
+              await center.refreshCapabilities(next, AbortSignal.timeout(12000));
+              reportedIds = JSON.stringify(accountIds);
+              supported = next;
+              wake();
+              return { kind: 'success' as const, text: JSON.stringify(panelState()) };
+            } finally { updatingBindings = false; }
+          }
           if (request.op === 'rescan_environment') {
             await refreshEnvironment(true);
             return { kind: 'success' as const, text: JSON.stringify(panelState()) };
@@ -569,7 +633,7 @@ export function apply(ctx: DshHost, config: Config) {
       try {
         do {
           again = false;
-          while (!updates.state.paused && !lifetime.signal.aborted && (await worker.take('automatic')).status === 'started') continue;
+          while (!updatingBindings && !updates.state.paused && !lifetime.signal.aborted && (await worker.take('automatic')).status === 'started') continue;
         } while (again && !lifetime.signal.aborted);
       } finally { draining = false; }
     }
@@ -577,6 +641,10 @@ export function apply(ctx: DshHost, config: Config) {
       if (reporting || lifetime.signal.aborted) return;
       reporting = true;
       try {
+        if (!updatingBindings && Date.now() - lastAccounts >= 60_000) {
+          lastAccounts = Date.now();
+          await refreshAccounts(lifetime.signal).catch(() => undefined);
+        }
         if (Date.now() - probedAt >= 10_000) {
           const profiles = await browser.profiles(lifetime.signal).catch((): string[] => []);
           if (!defaultProfile && !accountIds.length && profiles.length === 1) defaultProfile = profiles[0];
@@ -587,9 +655,11 @@ export function apply(ctx: DshHost, config: Config) {
           probedAt = Date.now();
         }
         const next = modules.supported(readyContext, only);
-        if (JSON.stringify(next) !== JSON.stringify(supported)) {
+        const nextIds = JSON.stringify(accountIds);
+        if (!updatingBindings && (nextIds !== reportedIds || JSON.stringify(next) !== JSON.stringify(supported))) {
           await center.refreshCapabilities(next, lifetime.signal);
           supported = next;
+          reportedIds = nextIds;
           wake();
         }
         const ordinary_running = ctx.agents.list().filter(agent => agent.status === 'running' && !managed.has(agent.session.id)).length;

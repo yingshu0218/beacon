@@ -20,6 +20,7 @@ const accounts = { type: 'array', uniqueItems: true, items: { type: 'string', pa
 const object = (properties: Record<string, unknown>, required = Object.keys(properties)) =>
   ({ type: 'object' as const, properties, required, additionalProperties: false });
 const descriptions = {
+  beacon_account_list: '列出分配给本机的小红书账号。',
   beacon_register: '登记本机 Beacon 插件版本及支持的任务能力。',
   beacon_presence: '上报浏览器和普通 DSH 会话的状态汇总。',
   beacon_claim: '为本机原子领取下一条 Beacon 任务。',
@@ -60,6 +61,7 @@ function validPosting({ phase, state, job, decision }: PostingProgress) {
     && (decision === undefined || (posted && (job.total === undefined || (decision === 'done') === (job.position === job.total))));
 }
 const schemas = {
+  beacon_account_list: object({}),
   beacon_register: { ...object({ plugin_version: { type: 'string', pattern: '^[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?$', maxLength: 80 },
     supported_task_types: { type: 'array', maxItems: 100, items: object({ id: { type: 'string', pattern: '^[a-zA-Z0-9_-]+$', maxLength: 200 },
       version: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER }, ready: { type: 'boolean' },
@@ -129,6 +131,7 @@ export async function callNativeTool(service: TaskService, artifactDir: string, 
       session.nativeRegistration = registration;
       return toolValue(reply);
     }
+    if (name === 'beacon_account_list') return toolValue(await service.assignedAccounts(who, executor));
     if (name === 'beacon_content_list') {
       return toolValue(await service.listContents(who.clientId));
     }
