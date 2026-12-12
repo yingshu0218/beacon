@@ -473,7 +473,10 @@ export class Repository {
     return this.db<DailyPlanRow>('daily_plans').where({ client_id, id }).update({ enabled, updated_at });
   }
   async updateTask(task: TaskRow, patch: Partial<TaskRow>) {
-    const count = await this.db<TaskRow>('tasks').where({ client_id: task.client_id, id: task.id, status: task.status, claim_id: task.claim_id }).update(patch);
+    const query = this.db<TaskRow>('tasks').where({ client_id: task.client_id, id: task.id, status: task.status, claim_id: task.claim_id });
+    // Saving and dispatching a scheduled task both leave it pending. Guard those writes independently of status.
+    if ('planned_at' in patch) query.where({ dispatch_mode: task.dispatch_mode, planned_at: task.planned_at });
+    const count = await query.update(patch);
     if (count !== 1) throw conflict('任务状态已变化');
   }
   appendEvent(event: EventRow) { return this.db<EventRow>('task_events').insert(event); }

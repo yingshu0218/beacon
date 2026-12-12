@@ -1,6 +1,6 @@
 .app[data-login="true"] { display: block; }
 .app[data-login="true"] > .topbar, .app[data-login="true"] > .sidebar { display: none; }
-.app[data-login="true"] > .main { height: 100%; }
+.app[data-login="true"] > .workspace-body { height: 100%; }
 .login-wrap { display: grid; min-height: 100%; place-items: center; padding: 24px; }
 .login-card { display: grid; gap: 18px; width: min(420px, 100%); padding: clamp(22px, 5vw, 36px); border: 1px solid var(--border); border-radius: 16px; background: var(--surface); box-shadow: var(--shadow-card); }
 .login-wordmark { display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 650; }

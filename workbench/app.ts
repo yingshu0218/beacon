@@ -1,11 +1,11 @@
 import { maintenanceText, restoreXhsAccount, loadTaskCatalog, loadProjects, pluginStatus, approveDevice, publishRelease, loadDeviceManagement, type DeviceManagement, ApiFailure, endSession, loadExecutorOverview, readSession, type Device, type ExecutorOverview, type WebSession } from './api.ts';
 import { renderAccountDirectory, taskViews } from './tasks.ts';
 import { pluginInstallInstruction } from './plugin-install.ts';
-import { browserStatus, renderOverview } from './overview.ts';
-import { breadcrumbs } from './secondary.ts';
+import { browserStatus } from './overview.ts';
+import { breadcrumbs, connectionLabel, escapeText, icon, workspaceRoute } from './secondary.ts';
 import { legacyPostingNodes, locateFlowStep, observationActionNodes, postingNodes, refreshActionClocks, renderActionDetails, renderActionFlow, tracedActionNodes } from './action-flow.ts';
 
-const titles: Record<string, string> = { overview: '总览', waiting: '待处理', tasks: '任务模板', 'execution-board': '任务执行看板', clients: '客户',
+const titles: Record<string, string> = { overview: '今日', waiting: '待人工', projects: '项目', tasks: '任务模板', 'execution-board': '今日计划', clients: '客户',
   employees: 'AI 员工', executors: '执行器', accounts: '账号', defs: '定义', client: '客户视图', screen: '大屏' };
 const main = document.querySelector<HTMLElement>('#main')!;
 const connection = document.querySelector<HTMLElement>('#connection')!;
@@ -27,17 +27,28 @@ let reading: number | undefined;
 let filter: 'all' | Device['status'] = 'all';
 let expandedEmployees = new Set<string>();
 let lastObservationView: string | undefined;
-const tasks = taskViews(main, () => { clearSession(); error = '登录已过期，请重新登录。'; render(); });
+let taskReadFailed = false;
+const tasks = taskViews(main, () => { clearSession(); error = '登录已过期，请重新登录。'; render(); },
+  () => executorOverview?.executors, failed => {
+    if (taskReadFailed === failed) return;
+    taskReadFailed = failed;
+    renderConnection();
+  });
+let deviceUpdate: Date | undefined;
 
-function escapeText(value: string) {
-  return value.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
+function renderConnection() {
+  const label = connectionLabel(Boolean(session), Boolean(executorOverview), Boolean(error), taskReadFailed);
+  connection.dataset.ok = String(label === '已连接');
+  document.querySelector('#connection-text')!.textContent = label;
 }
+
 function route() {
   const page = location.hash.slice(1);
-  if (page === 'execution-board/plan') return 'execution-board';
+  if (page === 'execution-board/plan' || page === 'execution-board/plan/daily') return 'execution-board';
+  if (/^waiting\/task_[0-9A-HJKMNP-TV-Z]{26}$/.test(page)) return 'waiting';
   if (/^employees\/exe_[0-9A-HJKMNP-TV-Z]{26}(?:\/(?:[0-9a-f]{24}|job-[1-9][0-9]{0,15}))?$/.test(page)) return 'employees';
-  if (/^tasks\/(?:new(?:\/daily)?|task_[0-9A-HJKMNP-TV-Z]{26}|template\/[a-zA-Z0-9_-]+(?:\/(?:new(?:\/(?:plan|daily))?|project))?)$/.test(page)
-    || /^projects\/prj_[0-9A-HJKMNP-TV-Z]{26}(?:\/(?:edit|new(?:\/task_[0-9A-HJKMNP-TV-Z]{26}\/evt_[0-9A-HJKMNP-TV-Z]{26})?))?$/.test(page)) return 'tasks';
+  if (/^tasks\/(?:new(?:\/daily)?|task_[0-9A-HJKMNP-TV-Z]{26}|template\/[a-zA-Z0-9_-]+(?:\/(?:new(?:\/(?:plan|daily))?|project))?)$/.test(page)) return 'tasks';
+  if (/^projects\/prj_[0-9A-HJKMNP-TV-Z]{26}(?:\/(?:edit|new(?:\/task_[0-9A-HJKMNP-TV-Z]{26}\/evt_[0-9A-HJKMNP-TV-Z]{26})?))?$/.test(page)) return 'projects';
   return Object.hasOwn(titles, page) ? page : 'overview';
 }
 function time(iso: string) {
@@ -83,9 +94,14 @@ function deviceCard(device: Device) {
     + ' data-s="' + (online ? 'idle' : 'offline') + '"><summary><div class="ec-top">'
     + '<span class="ec-av">' + escapeText(device.name.charAt(0).toUpperCase()) + '</span><span class="ec-id">'
     + '<span class="ec-nm">' + escapeText(device.name) + '</span><span class="ec-role">' + escapeText(device.kinds.join(' · ').toUpperCase())
-    + ' · Beacon 插件 ' + escapeText(device.plugin_version ? 'v' + device.plugin_version : '未上报') + '</span></span>'
+    + '</span></span>'
     + '<span class="ec-st" data-s="' + device.status + '"><i></i>' + (online ? '在线' : '离线') + '</span></div>'
-    + '<p class="employee-summary">' + runs.length + ' 条 Beacon 执行中' + (observed ? ' · 1 条 DSH 观察' : '') + '</p></summary>'
+    + `<p class="employee-summary">${device.active_executions ? runs.length + ' 单执行中' : '执行状态未知'}${observed ? ' · 1 条 DSH 观察' : ''}
+      ${device.presence?.browser !== 'ready' ? ' · ' + browser : ''}</p>
+      ${runs.length ? `<div class="employee-preview">${runs.map(run => `<div>
+        <strong>${escapeText(run.role_name || run.task_name)}</strong>${run.project_name ? ' · ' + escapeText(run.project_name) : ''}
+        <span>${escapeText(run.step ?? '等待插件上报步骤')}${run.completed_count !== undefined && run.completion_unit
+          ? ' · ' + run.completed_count + ' ' + escapeText(run.completion_unit) : ''}</span></div>`).join('')}</div>` : ''}</summary>`
     + '<div class="ec-meta"><span>' + browser + '</span><span>普通会话运行中 ' + (device.presence?.ordinary_running ?? '—') + '</span></div>'
     + (running ? '<ul class="employee-runs">' + running + '</ul>' : '<p class="employee-summary">当前没有正在执行的 Beacon 单。</p>')
     + observation
@@ -104,18 +120,27 @@ function executorTable(rows: Device[], connectorVersion: string | null, manageme
       + '<th>系统</th><th>申请时间</th><th>操作</th></tr></thead><tbody>' + pending + '</tbody></table></div>' : '') : '';
   const capabilities = (row: Device) => row.supported_task_types?.map(s =>
     escapeText(s.id + ' v' + s.version) + (s.ready ? ' · 就绪' : ' · 待配置')).join('<br>') || '—';
-  const body = rows.map(row => '<tr><td>' + escapeText(row.name) + '</td><td><span class="badge-soft">' + escapeText(row.kinds.join(' · '))
-    + '</span></td><td><span class="ec-st" data-s="' + row.status + '"><i></i>' + (row.status === 'online' ? '在线' : '离线')
-    + '</span></td><td>' + escapeText(row.plugin_version ?? '未上报')
-    + '<br>' + escapeText(pluginStatus(row.plugin_version, management))
-    + (row.presence?.maintenance ? '<br>' + escapeText(maintenanceText(row.presence.maintenance)) : '') + '</td><td>' + capabilities(row) + '</td><td>'
-    + (row.protocol_version ? row.max_concurrency ?? '不设限' : '1') + '</td><td class="mono">'
-    + escapeText(time(row.last_heartbeat_at)) + '</td><td class="mono">' + escapeText(row.id) + '</td></tr>').join('');
-  return '<section class="page">' + heading('执行器', '中台连接器版本 · ' + (connectorVersion ? 'v' + connectorVersion : '暂不可用'))
-    + '<div class="section-title"><h2>安装 Beacon 插件</h2><button class="btn" type="button" data-copy-plugin-install>复制 DSH 安装指令</button></div>'
-    + controls + '<div class="panel executor-panel"><table class="tbl"><thead><tr><th>机器名</th><th>执行器类型</th><th>状态</th><th>Beacon 插件版本</th>'
-    + '<th>任务能力</th><th>并发上限</th><th>最近确认</th><th>执行器 ID</th></tr></thead>'
-    + '<tbody>' + body + '</tbody></table>' + (rows.length ? '' : empty('尚无已接入设备', '在本机 DSH 中启用 Beacon MCP 服务后，设备会显示在这里。')) + '</div></section>';
+  const body = rows.map(row => {
+    const types = row.supported_task_types;
+    const plugin = pluginStatus(row.plugin_version, management);
+    return `<details data-device="${escapeText(row.id)}" class="machine"><summary>
+      <strong>${escapeText(row.name)}</strong>
+      <span class="ec-st" data-s="${row.status}"><i></i>${row.status === 'online' ? '在线' : '离线'}</span>
+      <span data-browser="${row.presence?.browser || ''}">${browserStatus(row)}</span>
+      <span>${escapeText(row.plugin_version ?? '未上报')}${plugin ? `<small>${escapeText(plugin)}</small>` : ''}</span>
+      <span>${types ? `${types.filter(item => item.ready).length} / ${types.length} 就绪` : '未知'}</span>
+      <time datetime="${escapeText(row.last_heartbeat_at)}">${escapeText(time(row.last_heartbeat_at))}</time>${icon('chevron-down')}</summary>
+      <dl><div><dt>执行器 ID · ${escapeText(row.kinds.join(' · '))}</dt><dd class="mono">${escapeText(row.id)}</dd></div>
+        <div><dt>任务能力</dt><dd>${capabilities(row)}</dd></div>
+        <div><dt>并发上限</dt><dd>${row.protocol_version ? row.max_concurrency ?? '不设限' : '1'}</dd></div>
+        <div><dt>维护反馈</dt><dd>${row.presence?.maintenance ? escapeText(maintenanceText(row.presence.maintenance)) : '未上报'}</dd></div></dl></details>`;
+  }).join('');
+  return `<section class="page machines"><header class="page-head"><h1>执行器</h1></header>
+    ${body ? `<div class="machine-head"><span>机器名</span><span>连接</span><span>浏览器</span><span>插件版本</span><span>任务能力</span><span>最近确认</span></div>${body}`
+      : empty('尚无已接入设备', '在本机 DSH 中启用 Beacon MCP 服务后，设备会显示在这里。')}
+    <details class="management" data-device="management"><summary>安装与管理${pending ? ' · ' + management!.devices.length + ' 台待审批' : ''} ${icon('chevron-down')}</summary>
+      <div class="section-title"><h2>中台连接器 · ${connectorVersion ? 'v' + escapeText(connectorVersion) : '暂不可用'}</h2>
+      <button class="btn" type="button" data-copy-plugin-install>复制 DSH 安装指令</button></div>${controls}</details></section>`;
 }
 function roster(rows: Device[]) {
   const online = rows.filter(row => row.status === 'online').length;
@@ -131,13 +156,7 @@ function roster(rows: Device[]) {
   return filters + '<div class="emp-grid">' + content + '</div>';
 }
 function fleet(page: string, rows: Device[]) {
-  const online = rows.filter(row => row.status === 'online').length;
-  const subtitle = page === 'employees' ? '当前客户 · 每台执行器一名员工' : '当前客户 · MCP 直连';
-  const metric = (label: string, n: number) => '<div class="n"><div class="v">' + n + '</div><div class="k">' + label + '</div></div>';
-  const summary = '<div class="emp-hero"><div><h1>' + titles[page] + '</h1><div class="sub">' + subtitle + '</div></div>'
-    + '<div class="emp-hero-nums">' + metric('已接入', rows.length) + '<div class="div"></div>' + metric('在线', online)
-    + '<div class="div"></div>' + metric('离线', rows.length - online) + '</div></div>';
-  return '<section class="page emp-page">' + summary + roster(rows) + '</section>';
+  return `<section class="page emp-page" data-display="${page}"><header class="page-head"><h1>${titles[page]}</h1></header>${roster(rows)}</section>`;
 }
 function observedDetail(device: Device | undefined, requested?: string) {
   const observation = device?.presence?.observed_session;
@@ -175,7 +194,6 @@ function observedDetail(device: Device | undefined, requested?: string) {
 function content(page: string, { executors: rows, connectorVersion, management, directory }: ExecutorOverview) {
   if (page === 'accounts') return directory ? renderAccountDirectory(directory.accounts, rows, directory.projects)
     : '<section class="page">正在读取账号…</section>';
-  if (page === 'overview') return renderOverview(rows, new Date());
   if (page === 'executors') return executorTable(rows, connectorVersion, management);
   if (page === 'employees') {
     const [, observed, run] = location.hash.split('/');
@@ -194,24 +212,29 @@ function render() {
     if (card.open) expandedEmployees.add(card.dataset.employee!);
     else expandedEmployees.delete(card.dataset.employee!);
   }
-  document.title = (session ? titles[page] : '管理员登录') + ' · Beacon 任务中心';
+  const planning = location.hash.startsWith('#execution-board/plan') || location.hash === '#tasks/new';
+  const current = planning ? 'execution-board/plan' : page === 'execution-board' ? 'overview' : page;
+  document.title = (session ? planning ? '日程编排' : titles[page] : '管理员登录') + ' · Beacon 任务中心';
   app.dataset.login = String(!session);
   for (const link of document.querySelectorAll<HTMLAnchorElement>('.nav-sec a, .pv a')) {
     const key = link.hash.slice(1);
-    const active = link.closest('.pv') && key === 'overview' ? !['client', 'screen'].includes(page) : key === page;
+    const active = link.closest('.pv') && key === 'overview' ? !['client', 'screen'].includes(page) : key === current;
     link.dataset.on = String(active);
     if (active) link.setAttribute('aria-current', link.closest('.pv') ? 'true' : 'page'); else link.removeAttribute('aria-current');
   }
   logout.hidden = !session;
-  connection.dataset.ok = String(Boolean(session && executorOverview && !error));
-  document.querySelector('#connection-text')!.textContent = error ? '连接异常' : executorOverview ? '已连接' : session ? '读取中' : '待登录';
-  if (session && (page === 'tasks' || page === 'waiting' || page === 'execution-board')) {
-    tasks.open(location.hash.slice(1), clientId);
+  renderConnection();
+  const warning = document.querySelector<HTMLElement>('#device-error')!;
+  warning.hidden = !session || !error;
+  warning.textContent = error && executorOverview && deviceUpdate
+    ? `设备刷新失败，显示 ${deviceUpdate.toLocaleTimeString('zh-CN')} 的状态。${error}` : error;
+  if (session && ['tasks', 'waiting', 'execution-board', 'projects', 'overview'].includes(page)) {
+    tasks.open(page === 'overview' ? page : location.hash.slice(1), clientId);
     return;
   }
   tasks.leave();
   if (!session) { main.innerHTML = authPage(); return; }
-  if (error || !executorOverview) {
+  if (!executorOverview) {
     main.innerHTML = '<section class="page">' + heading(titles[page]!, '当前客户工作台') + '<div class="panel">'
       + (error ? empty('暂时无法确认设备状态', error) + '<button class="btn retry" id="retry">重新连接</button>'
         : empty('正在读取设备状态', '正在连接任务中心。')) + '</div></section>';
@@ -223,7 +246,18 @@ function render() {
   const top = main.scrollTop;
   const next = content(page, executorOverview);
   if (previous && next === lastObservationView) return;
+  const expanded = new Set([...main.querySelectorAll<HTMLElement>('[data-device][open]')].map(device => device.dataset.device));
+  const focus = document.activeElement;
+  const deviceId = focus?.closest<HTMLElement>('[data-device]')?.dataset.device;
+  const employeeId = focus?.closest<HTMLElement>('[data-employee]')?.dataset.employee;
   main.innerHTML = next;
+  for (const device of main.querySelectorAll<HTMLDetailsElement>('[data-device], [data-employee]')) {
+    if (expanded.has(device.dataset.device)) device.open = true;
+    if ((deviceId && deviceId === device.dataset.device || employeeId && employeeId === device.dataset.employee) && focus?.matches('summary')) {
+      device.querySelector('summary')?.focus({ preventScroll: true });
+    }
+  }
+  main.scrollTop = top;
   refreshActionClocks(main);
   const shown = main.querySelector<HTMLElement>('[data-observation]');
   lastObservationView = shown ? next : undefined;
@@ -297,12 +331,13 @@ async function refresh() {
     }
     if (version === generation && route() === 'executors') result.management = await loadDeviceManagement(clientId);
     if (version !== generation) return;
+    deviceUpdate = new Date();
     if (error || JSON.stringify(result) !== JSON.stringify(executorOverview)) {
       error = ''; executorOverview = result; render();
     }
   } catch (e) {
     if (version !== generation) return;
-    executorOverview = undefined;
+    if (e instanceof ApiFailure && e.status === 403) executorOverview = undefined;
     error = e instanceof ApiFailure ? e.message : '暂时无法连接任务中心，恢复后将自动刷新。';
     if (e instanceof ApiFailure && e.status === 401) { clearSession(); error = '登录已过期，请重新登录。'; }
     render();
@@ -312,6 +347,7 @@ function clearSession() {
   generation++; session = undefined; executorOverview = undefined; clientId = ''; error = ''; checking = false;
   workspaceSelect.replaceChildren(); workspaceName.textContent = ''; logout.removeAttribute('title');
   expandedEmployees = new Set();
+  setDrawer(false);
 }
 function acceptSession(value: WebSession) {
   generation++; session = value; checking = false; error = ''; executorOverview = undefined; loginName = '';
@@ -376,6 +412,10 @@ workspaceSelect.addEventListener('change', () => {
   const selected = session?.workspaces.find(w => w.id === workspaceSelect.value);
   if (!selected) return;
   generation++; clientId = selected.id; executorOverview = undefined; error = ''; filter = 'all';
+  tasks.leave();
+  main.replaceChildren();
+  expandedEmployees.clear();
+  history.replaceState(null, '', '#' + workspaceRoute(location.hash.slice(1)));
   sessionStorage.setItem('beacon.workspace', clientId); render(); void refresh();
 });
 logout.addEventListener('click', async () => {
@@ -400,14 +440,43 @@ const collapse = document.querySelector<HTMLButtonElement>('#collapse')!;
 function showNavigation(expanded: boolean) {
   app.dataset.nav = expanded ? 'expanded' : 'collapsed';
   collapse.setAttribute('aria-expanded', String(expanded));
-  collapse.querySelector('.tx')!.textContent = expanded ? '收起' : '展开';
+  collapse.setAttribute('aria-label', expanded ? '收起菜单' : '展开菜单');
 }
 showNavigation(localStorage.getItem('bc.nav') !== 'collapsed');
 collapse.addEventListener('click', () => {
   showNavigation(app.dataset.nav !== 'expanded'); localStorage.setItem('bc.nav', app.dataset.nav!);
 });
 for (const key of ['bc.app', 'bc.route', 'bc.client', 'bc.logged']) localStorage.removeItem(key);
-window.addEventListener('hashchange', () => { filter = 'all'; render(); main.scrollTop = 0; if (route() === 'accounts') void refresh(); });
+const menu = document.querySelector<HTMLButtonElement>('#menu')!;
+const sidebar = document.querySelector<HTMLElement>('#sidebar')!;
+const dismiss = document.querySelector<HTMLButtonElement>('#drawer-dismiss')!;
+const viewMenu = document.querySelector<HTMLDetailsElement>('#view-menu')!;
+const narrow = matchMedia('(max-width: 840px)');
+function setDrawer(show: boolean) {
+  const open = show && narrow.matches;
+  app.dataset.drawer = String(open);
+  menu.setAttribute('aria-expanded', String(open));
+  menu.setAttribute('aria-label', open ? '关闭菜单' : '打开菜单');
+  dismiss.hidden = !open;
+  main.inert = open;
+  if (open) (sidebar.querySelector<HTMLElement>('a[aria-current="page"]') ?? sidebar.querySelector('a'))?.focus();
+  else if (sidebar.contains(document.activeElement) && narrow.matches) menu.focus();
+}
+menu.addEventListener('click', () => setDrawer(Boolean(dismiss.hidden)));
+dismiss.addEventListener('click', () => setDrawer(false));
+narrow.addEventListener('change', () => setDrawer(false));
+sidebar.addEventListener('click', event => {
+  if ((event.target as Element).closest('a')) { setDrawer(false); viewMenu.open = false; }
+});
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return;
+  if (viewMenu.open) { viewMenu.open = false; viewMenu.querySelector('summary')?.focus(); }
+  else if (!dismiss.hidden) { setDrawer(false); menu.focus(); }
+});
+window.addEventListener('hashchange', () => {
+  filter = 'all'; setDrawer(false); render(); main.scrollTop = 0;
+  if (['accounts', 'executors'].includes(route())) void refresh();
+});
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { void refresh(); void tasks.refresh(); } });
 window.setInterval(() => { if (!document.hidden) void refresh(); }, 2000);
 window.setInterval(() => { if (!document.hidden) void tasks.refresh(); }, 2000);

@@ -24,7 +24,9 @@ export const assignmentFields = {
 };
 export const utcTimestamp = goalSchema.properties.due_at;
 export const taskId = { type: 'string', pattern: '^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$' };
-export const scheduleItem = object({ task_id: taskId, planned_at: utcTimestamp });
+const nullableTime = { anyOf: [utcTimestamp, { type: 'null' }] };
+export const scheduleEdit = object({ planned_at: nullableTime, expected_planned_at: nullableTime });
+export const scheduleItem = object({ task_id: taskId, planned_at: utcTimestamp, expected_planned_at: nullableTime }, ['task_id', 'planned_at']);
 export const actionId = { type: 'string', pattern: '^[a-zA-Z0-9_-]{1,80}$' };
 const waitMs = { type: 'integer', minimum: 0, maximum: timing.maxRunMs };
 const jitterSeconds = { type: 'integer', minimum: 0, maximum: 86_399 };

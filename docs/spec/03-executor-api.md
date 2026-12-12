@@ -149,6 +149,8 @@ multipart 表单包含 `executor_id`、`claim_id`、`kind`、`file`。响应为 
 
 - 工作台管理员可用 `GET /api/v1/execution-board?from=…&until=…` 查询当前客户的任务执行看板。工作台用本地日历的今日零点与次日零点产生 UTC 半开区间。接口分别返回 `running`（全量有效租约运行）与 `planned`（原计划时间在区间内，含已结束与待发起），提供项目、目标或实际执行器、当前节点、业务完成量和执行单 ID。正在执行且今日计划的单可同时出现在两组。AI 员工页仍按设备出卡。
 - 日程编排按已登记设备分组，为选中的待发起执行单设定当天的执行时分。看板添加 `include_drafts=true` 时还返回 `drafts`，含已指派且仍待发起的执行单。行项目返回 `target_executor_id` 和实际或目标执行器名称。无当日任务的设备也可显示空日程。
+- 工作台拖放、改时和移回待安排时，管理员通过 `PATCH /api/v1/tasks/{task_id}/schedule` 自动保存。请求必填 `planned_at` 和 `expected_planned_at`，分别为新时间和最后读取的原时间，均为 UTC ISO 8601 字符串或 null。新时间须在未来，传 null 清空。仅可编辑当前客户已指派、尚未尝试、处于 pending / enqueue 的执行单。在同一事务中写入 `planned_at`、`scheduled_at` 和 `updated_at`，清空时最早可执行时间恢复为当前时刻。响应返回 `{task_id, planned_at}`。相同值重放不重复写入。原时间不匹配或已不允许编辑时返回 409。
+- 拖入模板确认建单时沿用建单接口的 `planned_at`。刷新后从 drafts 恢复当天的编排。自动保存不发起执行、不通知队列、不改变任务状态、设备或步骤。编排页只在用户确认下发时调用批量下发接口。每项可附带 `expected_planned_at` 校验上次读取的时间，已变更则整批拒绝，旧调用和已下发的幂等回执保持兼容。
 - 管理入口 `POST /api/v1/execution-board/dispatch` 接收 `{tasks:[{task_id, planned_at}]}`，每次至多 100 张不同的已指派执行单。首次下发须为未来有效 UTC 时间，同一事务更新 `planned_at`、`scheduled_at` 和 `dispatch_mode: "immediate"`。已下发且计划相同的任务返回当前状态，计划不同则拒绝。成功后按设备通知 MCP 队列。插件到点领取，忙或离线时保留队列。现有单单发起入口继续支持立即入队或按原计划下发。
 - DSH 执行器通过 `beacon_list_assigned_tasks` 读取当前设备的执行单状态摘要，接受可选 `task_id` 精确查询，或用 `limit`、`before` 翻页（默认 50、最大 100）。返回 `tasks` 与 `next_before`，含计划时间、排队方式、当前步骤、完成量、待人工原因及最后更新时间。凭据只能访问本客户指派给本机的执行单。插件发起指定任务用 `beacon_dispatch_task({task_id})`，复用同一派单事务并保留已有计划。插件以中台状态为准，首次连接、刷新或重连时重新读取。
 

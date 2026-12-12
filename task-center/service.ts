@@ -673,7 +673,25 @@ export class TaskService {
     });
   }
 
-  dispatchSchedule(client: string, tasks: { task_id: string; planned_at: string }[]) {
+  saveScheduleTime(client: string, taskId: string, next: string | null, expected: string | null) {
+    const planned_at = next === null ? null : canonicalUtc(next, '计划时间不合法');
+    const previous = expected === null ? null : canonicalUtc(expected, '原计划时间不合法');
+    return this.store.write(async repo => {
+      await repo.activeClient(client);
+      const task = await repo.task(client, taskId);
+      if (!task.target_executor_id || task.status !== 'pending' || task.dispatch_mode !== 'enqueue' || task.attempt !== 0) {
+        throw conflict('只有尚未执行的待发起指派单可以调整时间。');
+      }
+      if (task.planned_at !== planned_at) {
+        if (task.planned_at !== previous) throw conflict('计划时间已变更，请刷新后核对。');
+        const now = this.clock().toISOString();
+        if (planned_at && planned_at <= now) throw invalid('计划时间须晚于当前时间。');
+        await repo.updateTask(task, { planned_at, scheduled_at: planned_at ?? now, updated_at: now });
+      }
+      return { task_id: task.id, planned_at };
+    });
+  }
+  dispatchSchedule(client: string, tasks: { task_id: string; planned_at: string; expected_planned_at?: string | null }[]) {
     if (new Set(tasks.map(task => task.task_id)).size !== tasks.length) throw invalid('同一执行单只能安排一次');
     return this.store.write(async repo => {
       await repo.activeClient(client);
@@ -681,6 +699,10 @@ export class TaskService {
       const receipts = [];
       for (const input of tasks) {
         const task = await repo.task(client, input.task_id);
+        if (task.dispatch_mode === 'enqueue' && input.expected_planned_at !== undefined) {
+          const expected = input.expected_planned_at === null ? null : canonicalUtc(input.expected_planned_at, '原计划时间不合法');
+          if (task.planned_at !== expected) throw conflict('计划时间已变更，请刷新后核对。');
+        }
         receipts.push(await this.dispatchStoredTask(repo, task, at, canonicalUtc(input.planned_at, '计划时间不合法')));
       }
       return receipts;

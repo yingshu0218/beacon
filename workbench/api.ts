@@ -46,7 +46,7 @@ export interface BoardItem {
   wait_reason: string | null; completed_count?: number; completion_unit?: string; target_count?: number;
 }
 export interface ExecutionBoard { running: BoardItem[]; planned: BoardItem[]; drafts?: BoardItem[] }
-export interface ScheduledTask { task_id: string; planned_at: string }
+export interface ScheduledTask { task_id: string; planned_at: string; expected_planned_at?: string | null }
 export interface ExecutionGoal { target_count: number; due_at?: string }
 type GoalDefinition = { default_count: number; fixed?: true };
 export interface CatalogType {
@@ -90,7 +90,7 @@ export interface TaskRun {
   started_at: string; finished_at: string | null; steps: TaskStep[];
   completed_count?: number; workflow?: StepDefinition[]; session_id?: string; executor_id: string;
 }
-export interface TaskArtifact { id: string; kind: 'screenshot' | 'log' | 'file'; created_at: string }
+export interface TaskArtifact { id: string; claim_id?: string | null; kind: 'screenshot' | 'log' | 'file'; created_at: string }
 export interface TaskDetail {
   task: Omit<TaskListItem, 'task_type_name'> & { params: unknown; result: unknown; account_id: string | null;
     wait_reason: string | null; error: { code: string; message: string } | null; scheduled_at: string; max_attempts: number;
@@ -170,8 +170,9 @@ export async function loadExecutors(access: Access, send = fetch): Promise<Devic
   return (await loadExecutorOverview(access, send)).executors;
 }
 
-export async function loadTaskList(clientId: string, filter: { status?: TaskStatus; before?: string; template?: string; project?: string }, send = fetch): Promise<TaskPage> {
+export async function loadTaskList(clientId: string, filter: { status?: TaskStatus; before?: string; template?: string; project?: string; limit?: number }, send = fetch): Promise<TaskPage> {
   const query = new URLSearchParams();
+  if (filter.limit) query.set('limit', String(filter.limit));
   if (filter.status) query.set('status', filter.status);
   if (filter.before) query.set('before', filter.before);
   if (filter.template) query.set('task_type_id', filter.template);
@@ -187,6 +188,15 @@ export async function loadExecutionBoard(clientId: string, day: Date, includeDra
   const data = await readApi('execution-board?' + query, { clientId }, send) as ExecutionBoard;
   if (!Array.isArray(data?.running) || !Array.isArray(data.planned)) throw new Error('执行看板响应格式有误。');
   return data;
+}
+export async function saveScheduleTime(clientId: string, taskId: string, planned_at: string | null,
+  expected_planned_at: string | null, send = fetch): Promise<{ task_id: string; planned_at: string | null }> {
+  const res = await request('tasks/' + encodeURIComponent(taskId) + '/schedule', { method: 'PATCH',
+    headers: { 'x-beacon-workspace': clientId, 'content-type': 'application/json' },
+    body: JSON.stringify({ planned_at, expected_planned_at }) }, send);
+  const saved = await res.json();
+  if (saved?.task_id !== taskId || saved.planned_at !== planned_at) throw new Error('未确认保存结果，请刷新核对。');
+  return saved;
 }
 export async function dispatchSchedule(clientId: string, tasks: ScheduledTask[], send = fetch): Promise<void> {
   await request('execution-board/dispatch', { method: 'POST',

@@ -10,7 +10,7 @@ import type { Config, Principal } from './config.ts';
 import { ApiError, dispatchModes, forbidden, id, invalid, missing, statuses, timing,
   type Completion, type CreateTask, type DailyPlanCreate, type ProjectCreate, type ProjectFields, type Status,
   type PutScript, type BindScript } from './model.ts';
-import { assignmentFields, dailyPlanInput, executionPlanningFields, projectFields, projectInput, projectRequired, scheduleItem, utcTimestamp } from './contracts.ts';
+import { assignmentFields, dailyPlanInput, executionPlanningFields, projectFields, projectInput, projectRequired, scheduleEdit, scheduleItem, taskId, utcTimestamp } from './contracts.ts';
 import { openStore, type Store } from './storage/store.ts';
 import { TaskService } from './service.ts';
 import { registerMcp } from './mcp.ts';
@@ -180,7 +180,10 @@ export async function buildApp(config: Config, clock: () => Date = () => new Dat
       reply.header('Cache-Control', 'no-store');
       return service.executionBoard(admin(req), req.query.from, req.query.until, req.query.include_drafts === 'true');
     });
-    app.post<{ Body: { tasks: { task_id: string; planned_at: string }[] } }>(base + '/execution-board/dispatch', {
+    app.patch<{ Params: TaskParams; Body: { planned_at: string | null; expected_planned_at: string | null } }>(base + '/tasks/:task_id/schedule', {
+      schema: { params: object({ task_id: taskId }), body: scheduleEdit },
+    }, async req => service.saveScheduleTime(admin(req), req.params.task_id, req.body.planned_at, req.body.expected_planned_at));
+    app.post<{ Body: { tasks: { task_id: string; planned_at: string; expected_planned_at?: string | null }[] } }>(base + '/execution-board/dispatch', {
       schema: { body: object({ tasks: { type: 'array', minItems: 1, maxItems: 100, items: scheduleItem } }) },
     }, async req => {
       const client = admin(req);

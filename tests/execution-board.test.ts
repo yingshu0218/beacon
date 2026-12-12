@@ -286,3 +286,79 @@ test('插件可以发起本机的具体执行单并读取中台状态，其他�
   const board = (await f.request('GET', boardPath)).json();
   assert.equal(board.planned[0].status, row.status);
 });
+
+test('日程自动保存可回读、取消和重复提交，客户隔离，未下发的计划到点也不领取', async t => {
+  const f = await setup(t);
+  const a = await f.connect(f.worker.token);
+  const made = await f.request('POST', 'tasks', { client_id: f.a.id, task_type_id: type, task_name: '时间轴保存',
+    target_executor_id: a.executor_id, idempotency_key: 'save-timeline' });
+  assert.equal(made.statusCode, 201);
+  const { task_id } = made.json();
+  const url = 'tasks/' + task_id + '/schedule';
+  const save = (next: string | null, before: string | null, token = f.a.admin_token) =>
+    f.request('PATCH', url, { planned_at: next, expected_planned_at: before }, token);
+  const read = async () => (await f.request('GET', 'tasks/' + task_id)).json();
+  const initial = await read();
+  assert.equal((await save(planned_at, null, f.b.admin_token)).statusCode, 404);
+  assert.equal((await save(planned_at, null, f.worker.token)).statusCode, 403);
+  for (const bad of ['2025-12-31T23:59:00Z', '2026-02-31T08:03:00Z', '2026-01-02T08:00:00+08:00']) {
+    assert.equal((await save(bad, null)).statusCode, 422);
+  }
+  assert.equal((await f.request('PATCH', url, { planned_at, expected_planned_at: null, target_executor_id: 'changed' })).statusCode, 422);
+  assert.equal((await f.request('PATCH', url, { planned_at })).statusCode, 422);
+  const saved = await save(planned_at, null);
+  assert.equal(saved.statusCode, 200, saved.body);
+  assert.deepEqual(saved.json(), { task_id, planned_at });
+  const first = await read();
+  assert.equal(first.task.dispatch_mode, 'enqueue');
+  assert.equal(first.task.status, 'pending');
+  assert.equal(first.task.scheduled_at, planned_at);
+  assert.deepEqual(first.events, initial.events);
+  f.advance(1000);
+  assert.equal((await save(planned_at, null)).statusCode, 200);
+  assert.equal((await read()).task.updated_at, first.task.updated_at);
+  const board = (await f.request('GET', boardPath + '&include_drafts=true')).json();
+  assert.equal(board.drafts[0].planned_at, planned_at);
+  assert.equal(board.planned[0].id, task_id);
+  const next = '2026-01-01T00:03:21.000Z';
+  assert.equal((await save(next, null)).statusCode, 409);
+  assert.equal((await save(next, planned_at)).statusCode, 200);
+  assert.equal((await save(null, planned_at)).statusCode, 409);
+  assert.equal((await save(null, next)).statusCode, 200);
+  assert.equal((await save(null, next)).statusCode, 200);
+  const cleared = await read();
+  assert.equal(cleared.task.planned_at, null);
+  assert.equal(cleared.task.scheduled_at, f.now().toISOString());
+  assert.equal(cleared.task.dispatch_mode, 'enqueue');
+  assert.equal((await save(planned_at, null)).statusCode, 200);
+  f.advance(125_000);
+  assert.equal(await a.available(), false);
+  assert.equal((await a.claim()).task, null);
+  assert.equal((await a.claim('manual')).task, null);
+  assert.equal((await save(next, planned_at)).statusCode, 200);
+  const send = (time: string) => f.request('POST', 'execution-board/dispatch',
+    { tasks: [{ task_id, planned_at: time, expected_planned_at: time }] });
+  assert.equal((await send('2026-01-01T00:04:00Z')).statusCode, 409);
+  assert.equal((await read()).task.dispatch_mode, 'enqueue');
+  assert.equal((await send(next)).statusCode, 200);
+  assert.equal((await send(next)).statusCode, 200);
+  assert.equal((await save(null, next)).statusCode, 409);
+  assert.equal((await save(next, next)).statusCode, 409);
+  f.advance(80000);
+  assert.equal((await a.claim()).task.id, task_id);
+});
+
+test('两个窗口同时拖同一张执行单仅一个成功，不覆盖更晚的改时', async t => {
+  const f = await setup(t);
+  const a = await f.connect(f.worker.token);
+  const input = { client_id: f.a.id, task_type_id: type, task_name: '冲突核对', target_executor_id: a.executor_id,
+    idempotency_key: 'time-race', planned_at };
+  const { task_id } = (await f.request('POST', 'tasks', input)).json();
+  const saves = await Promise.all(['2026-01-01T01:00:00Z', '2026-01-01T02:00:00Z'].map(time =>
+    f.request('PATCH', 'tasks/' + task_id + '/schedule', { planned_at: time, expected_planned_at: planned_at })));
+  assert.deepEqual(saves.map(r => r.statusCode).sort(), [200, 409]);
+  const winner = saves.find(r => r.statusCode === 200)!.json().planned_at;
+  assert.equal((await f.request('GET', 'tasks/' + task_id)).json().task.planned_at, winner);
+  assert.equal((await f.request('POST', 'tasks', input)).json().task_id, task_id);
+  assert.equal((await f.request('GET', 'tasks/' + task_id)).json().task.planned_at, winner);
+});
