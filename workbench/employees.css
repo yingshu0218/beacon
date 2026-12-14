@@ -1,11 +1,11 @@
-.emp-bar { margin-bottom: 16px; }
+.emp-bar { margin-bottom: 14px; }
 .emp-seg { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 4px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
 .emp-seg button { min-height: 34px; padding: 4px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); cursor: pointer; }
 .emp-seg button:hover { background: var(--surface-2); }
 .emp-seg button[data-on="true"] { background: var(--accent-sf); color: var(--accent); font-weight: 650; }
 .emp-seg .c { margin-left: 5px; font-size: 12px; font-variant-numeric: tabular-nums; }
 
-.emp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 14px; align-items: start; }
+.emp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 16px; align-items: start; }
 .roster-empty { grid-column: 1 / -1; }
 .employee-card { min-width: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-card); }
 .employee-card > summary { position: relative; cursor: pointer; list-style: none; padding: 16px 32px 16px 16px; border-radius: inherit; }
@@ -41,29 +41,56 @@
 [data-display="screen"] .emp-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr)); gap: 20px; }
 [data-display="screen"] :is(.ec-nm, .employee-preview strong) { font-size: 21px; }
 [data-display="screen"] :is(.ec-st,.employee-summary,.employee-preview) { font-size: 17px; }
-.machine-head, .machine summary { display: grid; align-items: center; grid-template-columns: 1.15fr .7fr 1.4fr 1fr 1fr 1.2fr 20px; gap: 16px; padding: 16px; list-style: none; overflow-wrap: anywhere; }
+.machines { container-type: inline-size; }
+.machine-head, .machine summary {
+  display: grid; align-items: center;
+  grid-template-columns: minmax(0,1.5fr) 76px minmax(0,1.2fr) minmax(0,.95fr) minmax(0,.85fr) minmax(116px,1fr) 18px;
+  gap: 12px; padding: var(--row-pad); list-style: none; overflow-wrap: anywhere;
+}
+.machine summary { min-height: 56px; }
+.machine summary::-webkit-details-marker { display: none; }
 .machine, .management { border-bottom: 1px solid var(--border); }
-.machine-head { padding-block: 11px; background: var(--surface-2); font-weight: 600; color: var(--text-2); }
+.machine-head { background: var(--surface-2); font-weight: 600; font-size: 13px; color: var(--text-2); }
 .machine .ec-st { width: fit-content; }
-.machine strong { font-size: 16px; }
+.machine strong { font-size: 15px; font-weight: 600; }
 .machine small { display: block; }
 .machine time { font-variant-numeric: tabular-nums; }
 .machine small, .machine time, .machine .icon { color: var(--text-2); font-size: 13px; }
 .machine summary:hover, .machine[open] summary { background: var(--surface-2); }
-.machine[open] .icon, .management[open] .icon { transform: rotate(180deg); }
-.machine dl { display: grid; grid-template-columns: 1.15fr 1.3fr .65fr 1fr; gap: 18px; padding: 16px; margin: 0; overflow-wrap: anywhere; }
+.machine[open] summary > .icon, .management[open] summary > .icon { transform: rotate(180deg); }
+.machine dl {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 242px), 1fr));
+  gap: 18px 22px; padding: 18px 16px; margin: 0; overflow-wrap: anywhere;
+}
+.machine :is(.profile-field, .capability-field) {
+  grid-column: 1 / -1; padding-top: 14px; border-top: 1px solid var(--border-2);
+}
+.capability-field { order: 1; }
+.capability-list {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr));
+  gap: 4px 24px; padding: 0; margin: 0; list-style: none;
+}
+.capability-list li { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding-block: 4px; }
+.capability-list [data-ready] { white-space: nowrap; color: var(--s-success-fg); }
+.capability-list [data-ready="false"] { color: var(--s-waiting-fg); }
 .machine dt { font-weight: 600; }
+.machine dd.mono { font-size: 12px; }
 .machine dd { margin: 6px 0 0; color: var(--text-2); font-size: 13px; }
 .machine [data-browser="unconfigured"], .machine [data-browser="offline"] { color: var(--s-waiting-fg); }
-.management { padding-block: 24px; }
+.management { padding-block: 18px; }
 .management summary { display: flex; align-items: center; gap: 8px; font-size: 17px; font-weight: 600; }
 .management .section-title h2 { font-size: 16px; }
-@media (max-width: 1030px) {
+@container (max-width: 790px) {
   .machine-head { display: none; }
-  .machine summary { grid-template-columns: 1fr 1fr 20px; gap: 8px 12px; padding-inline: 8px; }
-  .machine .icon { grid-column: 3; grid-row: 1; }
+  .machine summary { grid-template-columns: repeat(2, minmax(0, 1fr)) 18px; gap: 6px 12px; padding: 13px 6px; }
+  .machine summary > .icon { grid-column: 3; grid-row: 1; }
   .machine summary :is(span, time) { grid-column: span 1; }
+  .machine summary :is(.ec-st, span:nth-child(4), time) { justify-self: end; text-align: right; }
   .machine summary [data-browser], .machine summary span:nth-child(5) { grid-column: 1; }
   .machine summary span:nth-child(4)::before { content: '插件 · '; }
-  .machine dl { grid-template-columns: 1fr 1fr; }
+  .machine dl { grid-template-columns: repeat(2, minmax(0,1fr)); padding: 14px 6px; }
+}
+@container (max-width: 480px) {
+  .machine dl > div:first-child { grid-column: 1 / -1; }
+  .machine time { text-wrap: balance; }
 }

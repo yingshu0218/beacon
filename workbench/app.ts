@@ -1,7 +1,7 @@
 import { maintenanceText, restoreXhsAccount, loadTaskCatalog, loadProjects, pluginStatus, approveDevice, publishRelease, loadDeviceManagement, type DeviceManagement, ApiFailure, endSession, loadExecutorOverview, readSession, type Device, type ExecutorOverview, type WebSession } from './api.ts';
 import { renderAccountDirectory, taskViews } from './tasks.ts';
 import { pluginInstallInstruction } from './plugin-install.ts';
-import { browserStatus } from './overview.ts';
+import { browserStatus, renderCapabilities } from './overview.ts';
 import { breadcrumbs, connectionLabel, escapeText, icon, workspaceRoute } from './secondary.ts';
 import { legacyPostingNodes, locateFlowStep, observationActionNodes, postingNodes, refreshActionClocks, renderActionDetails, renderActionFlow, tracedActionNodes } from './action-flow.ts';
 
@@ -118,8 +118,6 @@ function executorTable(rows: Device[], connectorVersion: string | null, manageme
     + '<input type="file" accept=".json" data-release hidden></label></div>'
     + (pending ? '<div class="panel executor-panel"><table class="tbl"><thead><tr><th>待审批设备</th>'
       + '<th>系统</th><th>申请时间</th><th>操作</th></tr></thead><tbody>' + pending + '</tbody></table></div>' : '') : '';
-  const capabilities = (row: Device) => row.supported_task_types?.map(s =>
-    escapeText(s.id + ' v' + s.version) + (s.ready ? ' · 就绪' : ' · 待配置')).join('<br>') || '—';
   const body = rows.map(row => {
     const types = row.supported_task_types;
     const plugin = pluginStatus(row.plugin_version, management);
@@ -131,7 +129,7 @@ function executorTable(rows: Device[], connectorVersion: string | null, manageme
       <span>${types ? `${types.filter(item => item.ready).length} / ${types.length} 就绪` : '未知'}</span>
       <time datetime="${escapeText(row.last_heartbeat_at)}">${escapeText(time(row.last_heartbeat_at))}</time>${icon('chevron-down')}</summary>
       <dl><div><dt>执行器 ID · ${escapeText(row.kinds.join(' · '))}</dt><dd class="mono">${escapeText(row.id)}</dd></div>
-        <div><dt>任务能力</dt><dd>${capabilities(row)}</dd></div>
+        <div class="capability-field"><dt>任务能力</dt><dd>${renderCapabilities(row)}</dd></div>
         <div><dt>并发上限</dt><dd>${row.protocol_version ? row.max_concurrency ?? '不设限' : '1'}</dd></div>
         <div><dt>维护反馈</dt><dd>${row.presence?.maintenance ? escapeText(maintenanceText(row.presence.maintenance)) : '未上报'}</dd></div></dl></details>`;
   }).join('');
@@ -437,23 +435,26 @@ themeButton.addEventListener('click', () => {
   showTheme(theme.dataset.theme !== 'dark'); localStorage.setItem('bc.theme', theme.dataset.theme!);
 });
 const collapse = document.querySelector<HTMLButtonElement>('#collapse')!;
+const viewMenu = document.querySelector<HTMLDetailsElement>('#view-menu')!;
 function showNavigation(expanded: boolean) {
   app.dataset.nav = expanded ? 'expanded' : 'collapsed';
   collapse.setAttribute('aria-expanded', String(expanded));
-  collapse.setAttribute('aria-label', expanded ? '收起菜单' : '展开菜单');
+  collapse.title = expanded ? '收起菜单' : '展开菜单';
+  collapse.setAttribute('aria-label', collapse.title);
 }
 showNavigation(localStorage.getItem('bc.nav') !== 'collapsed');
 collapse.addEventListener('click', () => {
+  viewMenu.open = false;
   showNavigation(app.dataset.nav !== 'expanded'); localStorage.setItem('bc.nav', app.dataset.nav!);
 });
 for (const key of ['bc.app', 'bc.route', 'bc.client', 'bc.logged']) localStorage.removeItem(key);
 const menu = document.querySelector<HTMLButtonElement>('#menu')!;
 const sidebar = document.querySelector<HTMLElement>('#sidebar')!;
 const dismiss = document.querySelector<HTMLButtonElement>('#drawer-dismiss')!;
-const viewMenu = document.querySelector<HTMLDetailsElement>('#view-menu')!;
 const narrow = matchMedia('(max-width: 840px)');
 function setDrawer(show: boolean) {
   const open = show && narrow.matches;
+  if (!open) viewMenu.open = false;
   app.dataset.drawer = String(open);
   menu.setAttribute('aria-expanded', String(open));
   menu.setAttribute('aria-label', open ? '关闭菜单' : '打开菜单');
@@ -466,7 +467,7 @@ menu.addEventListener('click', () => setDrawer(Boolean(dismiss.hidden)));
 dismiss.addEventListener('click', () => setDrawer(false));
 narrow.addEventListener('change', () => setDrawer(false));
 sidebar.addEventListener('click', event => {
-  if ((event.target as Element).closest('a')) { setDrawer(false); viewMenu.open = false; }
+  if ((event.target as Element).closest('a')) setDrawer(false);
 });
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape') return;

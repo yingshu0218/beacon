@@ -10,6 +10,14 @@ export function browserStatus(device: Device) {
   return browser ? { ready: '浏览器就绪', offline: '浏览器离线', unconfigured: '浏览器已检测到，Profile 未匹配' }[browser] : '浏览器状态未知';
 }
 
+export function renderCapabilities(device: Device) {
+  const types = device.supported_task_types;
+  if (!types?.length) return '—';
+  return `<ul class="capability-list">${types.map(type =>
+    `<li><span>${escapeText(type.id)} v${type.version}</span>
+      <span data-ready="${type.ready}">${type.ready ? '就绪' : '待配置'}</span></li>`).join('')}</ul>`;
+}
+
 function fleet(rows: Device[]) {
   const online = rows.filter(row => row.status === 'online').length;
   const devices = rows.map(row => `<tr><th scope="row"><strong>${escapeText(row.name)}</strong>
